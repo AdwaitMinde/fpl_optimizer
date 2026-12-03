@@ -1,11 +1,17 @@
 import numpy as np
 
-from fpl.captain import simulate
+from fpl.captain import blank_together, captain_table, simulate
 
 
 def test_sim_clean_sheet_uses_eff_ga(world):
     """captain.simulate() must draw conceded goals from eff_ga (ga * def_factor),
     the same quantity model.py uses for p_cs -- not the raw fixture ga.
+
+    `sub` below has only one side of the fixture in it, so this exercises
+    simulate()'s degenerate single-row fallback path (_independent_player_points)
+    rather than the correlated two-team path -- that fallback is where eff_ga
+    is still used; the correlated path deliberately drops def_factor (see its
+    docstring) in favour of one shared conceded-goals draw per team-fixture.
 
     Isolate the clean-sheet term from everything else (bonus, goals, etc.) by
     running the sim twice with the same seed and only the DEF clean_sheet
@@ -32,3 +38,74 @@ def test_sim_clean_sheet_uses_eff_ga(world):
     # p60 * exp(-r.ga), which differs once def_factor is away from 1.
     wrong = r.p60 * np.exp(-r.ga)
     assert abs(empirical - wrong) > abs(empirical - expected)
+
+
+def _two_attackers_same_fixture(rows):
+    """A (player, player) pair sharing a fixture and team, both with a real
+    goal threat -- so their simulated points should move together once
+    goals are drawn once per team and split by share, not independently."""
+    for fixture, grp in rows.groupby("fixture"):
+        for _, team_grp in grp.groupby("team"):
+            cand = team_grp[team_grp["e_goals"] > 0.1]
+            if len(cand) >= 2:
+                return int(cand.iloc[0].player), int(cand.iloc[1].player)
+    return None
+
+
+def test_same_team_goals_are_correlated_not_independent(world):
+    season, _, proj = world
+    gw = season.next_gw
+    rows = proj.rows[proj.rows["gw"] == gw]
+    pair = _two_attackers_same_fixture(rows)
+    assert pair, "expected at least one fixture with two real goal threats on the same side"
+    a, b = pair
+    fixture_a = rows[rows["player"] == a]["fixture"].iloc[0]
+
+    # simulate() only takes the correlated path when BOTH sides of the
+    # fixture are present -- pass the whole fixture, not just a and b.
+    sims = simulate(rows[rows["fixture"] == fixture_a], season.scoring, n=40_000)
+    same_team_corr = np.corrcoef(sims[a], sims[b])[0, 1]
+
+    # a player from a totally different fixture: independent draws (a
+    # separate rng.poisson call on an unrelated fixture), so the correlation
+    # should sit at ~0 (noise only, ~1/sqrt(n) by CLT)
+    other_fixture = rows[(rows["fixture"] != fixture_a) & (rows["e_goals"] > 0.1)]
+    assert len(other_fixture)
+    fixture_c = other_fixture["fixture"].iloc[0]
+    c = int(other_fixture.iloc[0].player)
+    sims_c = simulate(rows[rows["fixture"].isin([fixture_a, fixture_c])], season.scoring, n=40_000)
+    cross_fixture_corr = np.corrcoef(sims_c[a], sims_c[c])[0, 1]
+
+    assert same_team_corr > 0.03
+    assert abs(cross_fixture_corr) < 0.05
+    assert same_team_corr > abs(cross_fixture_corr) * 3
+
+
+def test_blank_together_bounded_by_the_individual_blank_rates(world):
+    season, state, proj = world
+    gw = season.next_gw
+    candidates = set(proj.xp[gw].nlargest(10).index)
+    cap_df, safe, upside, pairs = captain_table(proj, season, gw, candidates, squad=state.squad)
+    assert isinstance(pairs, dict)
+    if not pairs:
+        return  # fine if nobody in this fixture's squad shares the captain's club this GW
+
+    sims = simulate(proj.rows[(proj.rows["gw"] == gw) & proj.rows["player"].isin(set(state.squad) | {safe})],
+                     season.scoring)
+    cap_blank = (sims[safe] <= 2).mean()
+    for pid, joint in pairs.items():
+        mate_blank = (sims[pid] <= 2).mean()
+        assert 0.0 <= joint <= min(cap_blank, mate_blank) + 1e-9
+
+
+def test_blank_together_matches_direct_call(world):
+    season, state, proj = world
+    gw = season.next_gw
+    rows = proj.rows[proj.rows["gw"] == gw]
+    pair = _two_attackers_same_fixture(rows)
+    assert pair
+    a, b = pair
+    fixture_a = rows[rows["player"] == a]["fixture"].iloc[0]
+    sims = simulate(rows[rows["fixture"] == fixture_a], season.scoring, n=40_000)
+    out = blank_together(sims, season, a, [a, b])
+    assert out == {b: float(((sims[a] <= 2) & (sims[b] <= 2)).mean())}

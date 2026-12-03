@@ -188,7 +188,7 @@ def build(season, state, proj, plan, baseline, chip_recs, chip_grid, captains, t
         L.append("")
 
     # captaincy
-    cap_df, safe, upside = captains
+    cap_df, safe, upside, blank_pairs = captains
     L.append(f"## Captaincy (GW{gw})")
     L.append("")
     if len(cap_df):
@@ -201,6 +201,8 @@ def build(season, state, proj, plan, baseline, chip_recs, chip_grid, captains, t
         if upside != safe:
             L.append(f"- Upside pick (within 1 xP, best haul odds): **{f.name(upside)}**. "
                      "Worth it if you're chasing rank and they're lower owned.")
+        for pid, pct in sorted(blank_pairs.items(), key=lambda kv: -kv[1]):
+            L.append(f"- {f.name(safe)} + {f.name(pid)} (same team) both blank together: {pct:.0%} of simulations.")
         L.append("")
 
     # trends

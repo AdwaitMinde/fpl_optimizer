@@ -80,7 +80,7 @@ def answer(question, ctx):
 
 def _answer_captain(ql, ctx):
     name = _extract_name(ql, _CAPTAIN_STOPWORDS)
-    cap_df, safe, upside = ctx.caps
+    cap_df, safe, upside, _blank_pairs = ctx.caps
     p = ctx.season.players
     cur = ctx.plan.weeks[0].captain
     cur_name = p.at[cur, "web_name"]

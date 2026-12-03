@@ -3,39 +3,149 @@ import pandas as pd
 
 N_SIMS = 20_000
 
+# Shared per-team-fixture multiplier on top of each player's own Poisson
+# goal/assist rate: Gamma(shape=GOAL_CORR_SHAPE, scale=1/shape) has mean 1,
+# so marginal means are unchanged, but draws >1 ("the team's clicking
+# today") lift every one of that team's players together, and draws <1
+# pull them all down together -- a standard mixed-Poisson way to get
+# within-team correlation without touching the marginal rates. Lower shape
+# = more spread = more correlation. A plain shared Poisson *total* split
+# by multinomial share (the first thing tried here) turns out to give
+# teammates exactly zero correlation, not some-but-less: conditional on a
+# Poisson total, a multinomial split's parts are themselves independent
+# Poissons (the thinning theorem, in reverse) -- the within-total negative
+# correlation and the shared-total positive correlation cancel exactly.
+GOAL_CORR_SHAPE = 4.0
+
+
+def _team_mult(rng, n):
+    return rng.gamma(GOAL_CORR_SHAPE, 1.0 / GOAL_CORR_SHAPE, n)
+
+
+def _team_draws(team_rows, mult, rng, n):
+    """Appearance/full-match draws (independent per player, as before) plus
+    goals and assists, both scaled by the team's single shared `mult` draw
+    this fixture -- see GOAL_CORR_SHAPE's comment for why a multiplier
+    beats trying to split one shared total."""
+    app, full, goals, assists = {}, {}, {}, {}
+    for r in team_rows.itertuples():
+        if r.p_app <= 0:
+            app[r.player] = np.zeros(n, dtype=bool)
+            full[r.player] = np.zeros(n, dtype=bool)
+            goals[r.player] = np.zeros(n, dtype=int)
+            assists[r.player] = np.zeros(n, dtype=int)
+            continue
+        a = rng.random(n) < r.p_app
+        app[r.player] = a
+        full[r.player] = a & (rng.random(n) < min(1.0, r.p60 / r.p_app))
+        goals[r.player] = rng.poisson(max(r.e_goals, 0.0) * mult, n)
+        assists[r.player] = rng.poisson(max(r.e_assists, 0.0) * mult, n)
+    return app, full, goals, assists
+
+
+def _independent_player_points(r, scoring, rng, n):
+    """A player with no fixture-sharing opponent row in `rows` (shouldn't
+    normally happen -- every fixture has two sides -- but keeps this
+    degrading to the old independent behaviour instead of crashing if it
+    ever does, e.g. a bench/blank-GW edge case)."""
+    if r.p_app <= 0:
+        return np.zeros(n)
+    app = rng.random(n) < r.p_app
+    full = app & (rng.random(n) < min(1.0, r.p60 / r.p_app))
+    pts = app * scoring["short_play"] + full * (scoring["long_play"] - scoring["short_play"])
+    pts += rng.poisson(r.e_goals / r.p_app, n) * app * scoring["goals"][r.pos]
+    pts += rng.poisson(r.e_assists / r.p_app, n) * app * scoring["assist"]
+    conceded = rng.poisson(r.eff_ga, n)
+    pts += full * (conceded == 0) * scoring["clean_sheet"][r.pos]
+    pts += full * (conceded // 2) * scoring["conceded_per_2"][r.pos]
+    pts += np.minimum(rng.poisson(r.e_bonus / r.p_app, n), 3) * app
+    pts += full * (rng.random(n) < r.p_dc) * scoring["dc_points"][r.pos]
+    if r.pos == 1:
+        pts += (rng.poisson(r.e_saves / r.p_app, n) // 3) * app * scoring["saves_per_3"]
+    return pts
+
 
 def simulate(rows, scoring, n=N_SIMS, seed=7):
-    """Monte Carlo points for each player-fixture row; returns sims summed per player."""
+    """Monte Carlo points for each player-fixture row, correlated within a
+    fixture: each side gets one shared attacking multiplier this draw
+    (GOAL_CORR_SHAPE), scaling every one of that team's players' goals and
+    assists together, and the opponent's own goals -- drawn the same way,
+    from the opponent's gf rating and their own multiplier -- is reused as
+    the SAME "goals conceded" value for every one of this team's players.
+    So two teammates' hauls move together, and a striker's blank lines up
+    with his own defence's clean sheet, instead of each player being an
+    independent coin flip. Appearance, bonus, saves, cards and defensive
+    contribution stay independent per player (not asked for, and the
+    correlation case for them is weaker). The per-player def_factor nudge
+    to clean-sheet odds (model.py's eff_ga) isn't applied here: there's one
+    shared conceded-goals outcome per team-fixture now, which doesn't have
+    room for a per-player adjustment without breaking the thing this is for.
+    """
     rng = np.random.default_rng(seed)
-    out = {}
-    for player, grp in rows.groupby("player"):
-        total = np.zeros(n)
-        for r in grp.itertuples():
-            if r.p_app <= 0:
-                continue
-            app = rng.random(n) < r.p_app
-            full = app & (rng.random(n) < min(1.0, r.p60 / r.p_app))
-            pts = app * scoring["short_play"] + full * (scoring["long_play"] - scoring["short_play"])
-            pts += rng.poisson(r.e_goals / r.p_app, n) * app * scoring["goals"][r.pos]
-            pts += rng.poisson(r.e_assists / r.p_app, n) * app * scoring["assist"]
-            conceded = rng.poisson(r.eff_ga, n)
-            pts += full * (conceded == 0) * scoring["clean_sheet"][r.pos]
-            pts += full * (conceded // 2) * scoring["conceded_per_2"][r.pos]
-            pts += np.minimum(rng.poisson(r.e_bonus / r.p_app, n), 3) * app
-            pts += full * (rng.random(n) < r.p_dc) * scoring["dc_points"][r.pos]
-            if r.pos == 1:
-                pts += (rng.poisson(r.e_saves / r.p_app, n) // 3) * app * scoring["saves_per_3"]
-            total += pts
-        out[player] = total
+    out = {pid: np.zeros(n) for pid in rows["player"].unique()}
+
+    for fixture, fx_rows in rows.groupby("fixture"):
+        sides = list(fx_rows.groupby("team"))
+        if len(sides) != 2:
+            for r in fx_rows.itertuples():
+                out[r.player] += _independent_player_points(r, scoring, rng, n)
+            continue
+
+        (_, rows_a), (_, rows_b) = sides
+        mult_a, mult_b = _team_mult(rng, n), _team_mult(rng, n)
+        conceded_a = rng.poisson(rows_a["gf"].iloc[0] * mult_a, n)  # = team A's goals, reused as B's "conceded"
+        conceded_b = rng.poisson(rows_b["gf"].iloc[0] * mult_b, n)
+
+        for team_rows, mult, conceded in ((rows_a, mult_a, conceded_b), (rows_b, mult_b, conceded_a)):
+            app, full, goals, assists = _team_draws(team_rows, mult, rng, n)
+            for r in team_rows.itertuples():
+                if r.p_app <= 0:
+                    continue
+                a, f = app[r.player], full[r.player]
+                pts = a * scoring["short_play"] + f * (scoring["long_play"] - scoring["short_play"])
+                pts += goals[r.player] * a * scoring["goals"][r.pos]
+                pts += assists[r.player] * a * scoring["assist"]
+                pts += f * (conceded == 0) * scoring["clean_sheet"][r.pos]
+                pts += f * (conceded // 2) * scoring["conceded_per_2"][r.pos]
+                pts += np.minimum(rng.poisson(r.e_bonus / r.p_app, n), 3) * a
+                pts += f * (rng.random(n) < r.p_dc) * scoring["dc_points"][r.pos]
+                if r.pos == 1:
+                    pts += (rng.poisson(r.e_saves / r.p_app, n) // 3) * a * scoring["saves_per_3"]
+                out[r.player] += pts
     return out
 
 
-def captain_table(proj, season, gw, candidates, top=8):
-    rows = proj.rows[(proj.rows["gw"] == gw) & (proj.rows["player"].isin(candidates))]
+def blank_together(sims, season, captain, squad):
+    """{player id: chance captain and this same-team squad player both
+    blank (<=2 pts) in the same draw}, for every other squad player sharing
+    the captain's club who was included in `sims`. Only meaningful because
+    simulate() now draws a team's players from shared, correlated fixture
+    outcomes instead of independent ones."""
+    if captain not in sims:
+        return {}
+    p = season.players
+    cap_team = p.at[captain, "team"]
+    cap_blank = sims[captain] <= 2
+    out = {}
+    for pid in squad:
+        if pid == captain or pid not in sims or p.at[pid, "team"] != cap_team:
+            continue
+        out[pid] = float((cap_blank & (sims[pid] <= 2)).mean())
+    return out
+
+
+def captain_table(proj, season, gw, candidates, squad=None, top=8):
+    squad = squad or []
+    wanted = set(candidates) | set(squad)
+    teams = set(proj.rows.loc[(proj.rows["gw"] == gw) & proj.rows["player"].isin(wanted), "team"])
+    rows = proj.rows[(proj.rows["gw"] == gw) & proj.rows["team"].isin(teams)]
     sims = simulate(rows, season.scoring)
     p = season.players
     data = []
-    for pid, s in sims.items():
+    for pid in wanted:
+        if pid not in sims:
+            continue
+        s = sims[pid]
         data.append({
             "player": pid,
             "name": p.at[pid, "web_name"],
@@ -48,10 +158,11 @@ def captain_table(proj, season, gw, candidates, top=8):
         })
     df = pd.DataFrame(data)
     if df.empty:
-        return df, None, None
-    df = df.sort_values("xp", ascending=False).head(top).reset_index(drop=True)
+        return df, None, None, {}
+    df = df[df["player"].isin(candidates)].sort_values("xp", ascending=False).head(top).reset_index(drop=True)
     safe = df.iloc[0]
     # upside pick: within a point of the best xP, highest haul chance
     close = df[df["xp"] >= safe["xp"] - 1.0]
     upside = close.loc[close["haul"].idxmax()]
-    return df, int(safe["player"]), int(upside["player"])
+    pairs = blank_together(sims, season, int(safe["player"]), squad)
+    return df, int(safe["player"]), int(upside["player"]), pairs
