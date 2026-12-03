@@ -6,10 +6,10 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
-from . import ask, backtest, chips, congestion, espn, external, report, trends, zafronix
+from . import ask, backtest, chips, congestion, espn, external, overrides, report, trends, zafronix
 from .api import FPL
 from .captain import captain_table
-from .config import DATA_DIR, RAW_DIR, REPORT_DIR, SNAPSHOT_DIR
+from .config import DATA_DIR, OVERRIDES_PATH, RAW_DIR, REPORT_DIR, SNAPSHOT_DIR
 from .data import load_season
 from .model import project
 from .names import resolve_players
@@ -43,6 +43,7 @@ class Context:
     settings: object
     gws: list
     gw: int
+    overrides: object
 
 
 def _load_congestion(season, args, gws):
@@ -89,14 +90,18 @@ def build_context(args):
         raise SystemExit("Pass --team-id or set FPL_TEAM_ID.")
     state = load_entry(api, season, int(team_id), ft=args.ft, bank=args.bank)
 
+    ov = overrides.load(season, OVERRIDES_PATH, enabled=not args.no_overrides)
+
     gws = list(range(season.next_gw, min(38, season.next_gw + args.horizon - 1) + 1))
     log(f"Projecting GW{gws[0]}-{gws[-1]}...")
     cong = _load_congestion(season, args, gws)
-    proj = project(season, gws, congestion=cong)
+    proj = project(season, gws, congestion=cong, overrides=ov)
 
+    locked = tuple(dict.fromkeys(resolve_players(season, args.lock) + ov.lock))
+    banned = tuple(dict.fromkeys(resolve_players(season, args.ban) + ov.ban))
     settings = Settings(
         decay=args.decay, max_hits=args.max_hits, time_limit=args.time_limit,
-        locked=resolve_players(season, args.lock), banned=resolve_players(season, args.ban),
+        locked=locked, banned=banned,
     )
     log("Optimising transfers...")
     hold = optimize(proj.xp, season.players, state, {}, replace(settings, freeze=True))
@@ -119,7 +124,7 @@ def build_context(args):
     candidates = set(plan.weeks[0].lineup) | set(proj.xp[gw].nlargest(10).index)
     caps = captain_table(proj, season, gw, candidates)
 
-    return Context(api, season, state, proj, plan, hold, grid, recs, caps, snap, settings, gws, gw)
+    return Context(api, season, state, proj, plan, hold, grid, recs, caps, snap, settings, gws, gw, ov)
 
 
 def cmd_run(args):
@@ -136,7 +141,7 @@ def cmd_run(args):
         bt_text = backtest.summarise(backtest.run(ctx.season, start_gw=max(5, ctx.season.current_gw - 5)))
 
     md = report.build(ctx.season, ctx.state, ctx.proj, ctx.plan, ctx.hold, ctx.recs, ctx.grid, ctx.caps,
-                       trend_info, ctx.settings, bt_text)
+                       trend_info, ctx.settings, bt_text, ctx.overrides.applied)
     REPORT_DIR.mkdir(exist_ok=True)
     (REPORT_DIR / f"gw{ctx.gw}.md").write_text(md, encoding="utf-8")
     (REPORT_DIR / "latest.md").write_text(md, encoding="utf-8")
@@ -211,6 +216,7 @@ def _add_plan_args(p):
     p.add_argument("--max-hits", type=int, default=2)
     p.add_argument("--decay", type=float, default=0.85)
     p.add_argument("--time-limit", type=int, default=90)
+    p.add_argument("--no-overrides", action="store_true", help="ignore overrides.yaml")
 
 
 def main(argv=None):

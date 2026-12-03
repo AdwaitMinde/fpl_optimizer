@@ -7,3 +7,4 @@ data/external/
 .env
 fpl_raw.zip
 .claude/settings.local.json
+overrides.yaml

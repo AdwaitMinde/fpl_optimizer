@@ -25,6 +25,7 @@ DATA_DIR = Path(os.environ.get("FPL_DATA_DIR", ROOT / "data"))
 RAW_DIR = DATA_DIR / "raw"
 SNAPSHOT_DIR = DATA_DIR / "snapshots"
 REPORT_DIR = Path(os.environ.get("FPL_REPORT_DIR", ROOT / "reports"))
+OVERRIDES_PATH = Path(os.environ.get("FPL_OVERRIDES_PATH", ROOT / "overrides.yaml"))
 
 POS_NAME = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
 

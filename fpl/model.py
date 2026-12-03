@@ -241,13 +241,18 @@ class Projection:
     params: pd.DataFrame
 
 
-def project(season, gws, upto_gw=None, use_status=True, congestion=None):
+def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrides=None):
     gws = list(gws)
     upto_gw = upto_gw or gws[0]
     strength = team_strength(season, upto_gw)
     params = player_params(season, upto_gw)
     sc = season.scoring
     players = season.players
+
+    if overrides is not None:
+        for pid, p_start in overrides.start_prob.items():
+            if pid in params.index:
+                params.at[pid, "p_start"] = p_start
 
     fx = season.fixtures[season.fixtures["event"].isin(gws)]
     sides = pd.concat([
@@ -264,6 +269,13 @@ def project(season, gws, upto_gw=None, use_status=True, congestion=None):
                       zip(r["status"], r["chance_of_playing_next_round"], r["gw"])]
     else:
         r["avail"] = 1.0
+
+    if overrides is not None:
+        for pid, per_gw in overrides.availability.items():
+            for g, chance in per_gw.items():
+                gw = first if g == "next" else g
+                mask = (r["player"] == pid) & (r["gw"] == gw)
+                r.loc[mask, "avail"] = min(1.0, max(0.0, chance / 100.0))
 
     r["gf"] = [strength.goals(t, o, hm) for t, o, hm in zip(r["team"], r["opp"], r["home"])]
     r["ga"] = [strength.goals(o, t, not hm) for t, o, hm in zip(r["team"], r["opp"], r["home"])]

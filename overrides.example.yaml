@@ -1,0 +1,35 @@
+# Copy this file to overrides.yaml (which is gitignored) and fill in what
+# you've learned from press conferences / team news that the model can't see
+# on its own. fpl/overrides.py loads it automatically; --no-overrides skips
+# it for one run. Every entry you add shows up in the report's "Overrides in
+# effect" section, so you never forget one is still active.
+#
+# Player and team fields accept either the FPL web name (e.g. "Barnes") or
+# the numeric FPL id -- same matching as --lock/--ban. An unmatched or
+# ambiguous name fails the run loudly rather than silently ignoring it.
+
+# Chance (0-100) a player plays, replacing FPL's own chance_of_playing for
+# that player/GW. A bare number applies to next GW only; a mapping lets you
+# set specific future GWs too (anything you don't list falls back to the
+# model's normal FPL-status-based availability).
+availability:
+  Barnes: 75
+  # Isak:
+  #   next: 50
+  #   16: 100
+
+# Probability (0-1) a player starts, for rotation calls the model's history
+# can't see yet -- a keeper newly first-choice, a new penalty taker's minutes
+# trending up, etc. Applies across the whole projection horizon.
+start_prob:
+  # Trafford: 0.95
+
+# Ordered penalty-taker list per team (FPL short name, e.g. "ARS"), first
+# choice first. Feeds the penalty-points estimate in model.py.
+penalties:
+  # NEW: [Barnes, Isak]
+
+# Same as the --ban / --lock CLI flags, so you don't have to retype them
+# every run. Merged with whatever --ban/--lock you pass on the command line.
+ban: []
+lock: []

@@ -64,7 +64,8 @@ def _flags(season, proj, pids):
     return out
 
 
-def build(season, state, proj, plan, baseline, chip_recs, chip_grid, captains, trend, settings, backtest_text=None):
+def build(season, state, proj, plan, baseline, chip_recs, chip_grid, captains, trend, settings, backtest_text=None,
+          overrides_applied=None):
     f = Fmt(season)
     gw = season.next_gw
     gws = list(proj.xp.columns)
@@ -77,6 +78,12 @@ def build(season, state, proj, plan, baseline, chip_recs, chip_grid, captains, t
     L.append(f"Deadline {deadline} | Overall rank {state.overall_rank or '-'} | Points {state.total_points or '-'} | "
              f"Bank £{state.bank:.1f} | Free transfers {state.ft} ({state.ft_source}) | Horizon GW{gws[0]}-{gws[-1]}")
     L.append("")
+
+    if overrides_applied:
+        L.append("## Overrides in effect")
+        L.append("")
+        L.extend(f"- {line}" for line in overrides_applied)
+        L.append("")
 
     # this week
     L.append(f"## This week (GW{gw})")
