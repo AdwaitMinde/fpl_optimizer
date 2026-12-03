@@ -18,7 +18,7 @@ def simulate(rows, scoring, n=N_SIMS, seed=7):
             pts = app * scoring["short_play"] + full * (scoring["long_play"] - scoring["short_play"])
             pts += rng.poisson(r.e_goals / r.p_app, n) * app * scoring["goals"][r.pos]
             pts += rng.poisson(r.e_assists / r.p_app, n) * app * scoring["assist"]
-            conceded = rng.poisson(r.ga, n)
+            conceded = rng.poisson(r.eff_ga, n)
             pts += full * (conceded == 0) * scoring["clean_sheet"][r.pos]
             pts += full * (conceded // 2) * scoring["conceded_per_2"][r.pos]
             pts += np.minimum(rng.poisson(r.e_bonus / r.p_app, n), 3) * app
