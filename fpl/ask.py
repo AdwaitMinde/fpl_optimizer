@@ -210,6 +210,8 @@ def _answer_explain(raw_name, ctx):
         f"  goals {r.e_goals:.2f}, assists {r.e_assists:.2f}, clean sheet {r.p_cs:.0%}",
         f"  bonus {r.e_bonus:.2f}, defensive contribution {r.p_dc:.0%}",
     ]
+    if r.e_pen_goals > 0.001:
+        lines.append(f"  penalty goals {r.e_pen_goals:.2f} (overrides.yaml penalty order)")
     if r.pos == 1:
         lines.append(f"  saves {r.e_saves:.2f}")
     if r.congested and abs(r.cong_mult - 1.0) > 0.05:

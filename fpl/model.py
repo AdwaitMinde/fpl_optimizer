@@ -14,6 +14,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from .config import PEN_CONVERSION, PEN_HISTORY_DISCOUNT, PENS_PER_MATCH
+
 PLAYER_HALF_LIFE = 4.0   # gameweeks (tuned on 2026/27 GW6-13)
 TUNING_WINDOW = (6, 13)  # GW range PLAYER_HALF_LIFE above was tuned on -- backtest.py warns if asked
                           # to score any of these GWs, since that would be partly in-sample
@@ -233,6 +235,22 @@ def _expected_floor(lam, n):
     return np.maximum(0.0, lam / n - (n - 1) / (2 * n) * (1 - np.exp(-lam)))
 
 
+def _taker_shares(on_pitch_frac, order):
+    """order: taker ids, first choice first. on_pitch_frac: {id: fraction of
+    the match they're expected to be on the pitch} (minutes/90 is the proxy
+    used everywhere this is called). Returns {id: share of the match's
+    single penalty-taking responsibility}, summing to <=1: the first taker
+    gets their own on-pitch fraction, whatever's left (them being off the
+    pitch, or not yet on) cascades to the next taker, and so on."""
+    shares = {}
+    remaining = 1.0
+    for pid in order:
+        frac = min(1.0, max(0.0, on_pitch_frac.get(pid, 0.0)))
+        shares[pid] = remaining * frac
+        remaining *= (1 - frac)
+    return shares
+
+
 @dataclass
 class Projection:
     xp: pd.DataFrame          # index player, columns gw
@@ -253,6 +271,28 @@ def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrid
         for pid, p_start in overrides.start_prob.items():
             if pid in params.index:
                 params.at[pid, "p_start"] = p_start
+
+        if overrides.penalties:
+            # Historical xg90 already has whatever penalties a player has
+            # scored baked in, with no way to split them back out (the FPL
+            # API has no penalties-scored field -- see PENS_PER_MATCH's
+            # comment in config.py). Back out a flat, season-average
+            # estimate of that here so the explicit per-fixture penalty
+            # component added below isn't double-counted on top of it. This
+            # is necessarily approximate: for a brand-new taker with no real
+            # penalty history yet, there's nothing to back out, so this
+            # slightly under-corrects them (a smaller problem than the
+            # double-count it's guarding against); for an established taker
+            # it roughly nets out over a neutral fixture.
+            season_frac = ((params["p_start"] * params["mins_start"] + params["p_sub"] * params["mins_sub"]) / 90)
+            for order in overrides.penalties.values():
+                order = [p for p in order if p in params.index]
+                if not order:
+                    continue
+                for pid, share in _taker_shares(season_frac.reindex(order).to_dict(), order).items():
+                    if share > 0:
+                        est = PEN_HISTORY_DISCOUNT * PENS_PER_MATCH * PEN_CONVERSION * share
+                        params.at[pid, "xg90"] = max(0.0, params.at[pid, "xg90"] - est)
 
     fx = season.fixtures[season.fixtures["event"].isin(gws)]
     sides = pd.concat([
@@ -305,6 +345,21 @@ def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrid
     m = r["e_min"] / 90
 
     r["e_goals"] = r["xg90"] * r["att_mult"] * m
+    r["e_pen_goals"] = 0.0
+    if overrides is not None and overrides.penalties:
+        for order in overrides.penalties.values():
+            order = [p for p in order if p in params.index]
+            rows = r[r["player"].isin(order)]
+            if not len(rows):
+                continue
+            for (fixture, gw_), grp in rows.groupby(["fixture", "gw"]):
+                on_pitch = (grp.set_index("player")["e_min"] / 90).to_dict()
+                for pid, share in _taker_shares(on_pitch, order).items():
+                    if share <= 0:
+                        continue
+                    idx = grp.index[grp["player"] == pid]
+                    team_pens = PENS_PER_MATCH * r.loc[idx, "att_mult"]
+                    r.loc[idx, "e_pen_goals"] = team_pens * PEN_CONVERSION * share
     r["e_assists"] = r["xa90"] * r["att_mult"] * m
     r["eff_ga"] = r["ga"] * r["def_factor"]
     r["p_cs"] = np.exp(-r["eff_ga"])
@@ -315,7 +370,7 @@ def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrid
     pts = (
         sc["short_play"] * r["p_app"]
         + (sc["long_play"] - sc["short_play"]) * r["p60"]
-        + pos.map(sc["goals"]) * r["e_goals"]
+        + pos.map(sc["goals"]) * (r["e_goals"] + r["e_pen_goals"])
         + sc["assist"] * r["e_assists"]
         + pos.map(sc["clean_sheet"]) * r["p60"] * r["p_cs"]
         + pos.map(sc["conceded_per_2"]) * _expected_floor(r["eff_ga"], 2) * m

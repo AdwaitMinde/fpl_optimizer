@@ -36,6 +36,26 @@ MAX_PER_CLUB = 3
 MAX_FT = 5
 HIT_COST = 4
 
+# Penalty estimate used for overrides.penalties (model.py). The FPL API has
+# no field for penalties awarded/scored per team -- only penalties_missed
+# and penalties_saved per player -- so there's no history to fit a
+# team-specific rate from. PENS_PER_MATCH is a flat league-wide prior
+# (roughly the recent-seasons EPL average); confirm/adjust it for this
+# season if it's drifted. PEN_CONVERSION is goals scored per penalty taken
+# (penalty conversion rate), also a league-wide figure.
+PENS_PER_MATCH = 0.27
+PEN_CONVERSION = 0.78
+# How much of the forward penalty estimate to assume is *already* baked into
+# a named taker's historical xg90, and so should be backed out of it before
+# adding the explicit penalty component (see model.py project()). There's no
+# data to size this precisely (no penalties-scored field at all), and the
+# two failure modes aren't symmetric: a too-small discount double-counts a
+# long-established taker a bit, a too-large one guts the entire point of
+# naming a brand-new taker (who has ~0 penalties in their history to back
+# out). Biased low on purpose, since overrides.penalties exists mainly for
+# the brand-new-taker case.
+PEN_HISTORY_DISCOUNT = 0.25
+
 # Fallbacks only. The real values are read from bootstrap-static game_config
 # whenever the API provides them.
 DEFAULT_SCORING = {
