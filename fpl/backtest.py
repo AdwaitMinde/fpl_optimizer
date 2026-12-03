@@ -83,6 +83,72 @@ def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None):
     return df
 
 
+def decision_log(api, season, team_id, start_gw, end_gw):
+    """Your actual captain pick and GW points vs. what the model would have
+    projected as best, for each finished GW in range -- same walk-forward
+    rule as run() above (upto_gw=gw, so the model only sees data from
+    before that GW). Needs each GW's picks cached (or live) via api.picks();
+    a GW that was never fetched just gets skipped rather than failing the
+    whole log, since picks history isn't guaranteed to exist for GWs before
+    you started using this tool.
+
+    Scoped to captaincy only, not the transfer moves themselves: comparing
+    what the optimizer would have bought/sold needs your bank/FT/squad
+    reconstructed as of every past deadline and a full MILP re-solve per
+    GW, which is a materially bigger job than this -- not attempted here."""
+    hist = api.entry_history(team_id)
+    rows_by_gw = {r["event"]: r for r in hist.get("current", [])}
+    real_pts = season.history.set_index(["round", "element"])["total_points"] if len(season.history) else pd.Series()
+
+    out = []
+    for gw in range(start_gw, end_gw + 1):
+        if gw not in rows_by_gw:
+            continue
+        try:
+            picks = api.picks(team_id, gw)
+        except FileNotFoundError:
+            continue
+        lineup = [pk["element"] for pk in picks["picks"] if pk.get("position", 99) <= 11]
+        actual_cap = next((pk["element"] for pk in picks["picks"] if pk.get("is_captain")), None)
+        if not lineup or actual_cap is None:
+            continue
+
+        proj_xp = project(season, [gw], upto_gw=gw, use_status=False).xp[gw]
+        in_lineup = proj_xp.reindex(lineup).dropna()
+        model_cap = int(in_lineup.idxmax()) if len(in_lineup) else None
+
+        def real(pid):
+            return real_pts.get((gw, pid), 0.0)
+
+        out.append({
+            "gw": gw,
+            "actual_points": rows_by_gw[gw]["points"],
+            "actual_captain": season.players.at[actual_cap, "web_name"],
+            "model_captain": season.players.at[model_cap, "web_name"] if model_cap is not None else None,
+            "agreed": model_cap == actual_cap,
+            "swing_if_model_captain": (real(model_cap) - real(actual_cap)) if model_cap is not None else None,
+        })
+    return pd.DataFrame(out)
+
+
+def summarise_decisions(df):
+    if df.empty:
+        return "No GWs with cached picks history to compare."
+    n = len(df)
+    agreed = int(df["agreed"].sum())
+    swing_all = df["swing_if_model_captain"].dropna()
+    swing_disagreed = df.loc[~df["agreed"], "swing_if_model_captain"].dropna()
+    lines = [
+        f"GWs compared: {n} (captain agreed with the model {agreed}/{n})",
+        f"Actual points per GW: {df['actual_points'].mean():.1f}",
+    ]
+    if len(swing_disagreed):
+        lines.append(f"Had you captained the model's pick on the {len(swing_disagreed)} GW(s) it disagreed with: "
+                      f"{swing_all.sum():+.0f} pts total, {swing_disagreed.mean():+.1f}/GW on average "
+                      f"over just those GWs")
+    return "\n".join(lines)
+
+
 def summarise(df):
     if df.empty:
         return "Not enough finished gameweeks to backtest."

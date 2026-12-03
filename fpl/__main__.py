@@ -194,6 +194,18 @@ def cmd_backtest(args):
     print()
     print(backtest.summarise(df))
 
+    team_id = args.team_id or os.environ.get("FPL_TEAM_ID")
+    if team_id:
+        start_gw = args.start or (int(df["gw"].min()) if len(df) else season.current_gw)
+        end_gw = args.end or season.current_gw
+        log("")
+        log(f"Decision log ({team_id}, GW{start_gw}-{end_gw})...")
+        dec = backtest.decision_log(api, season, int(team_id), start_gw, end_gw)
+        if len(dec):
+            print(dec.to_string(index=False))
+            print()
+        print(backtest.summarise_decisions(dec))
+
 
 def cmd_fetch(args):
     api = FPL(RAW_DIR)
@@ -246,6 +258,7 @@ def main(argv=None):
     b.add_argument("--start", type=int)
     b.add_argument("--end", type=int)
     b.add_argument("--holdout-from", type=int, help="only score GWs from this one on (out-of-sample check)")
+    b.add_argument("--team-id", type=int, help="add a decision log: your actual captain/points vs the model's")
     b.set_defaults(func=cmd_backtest)
 
     f = sub.add_parser("fetch", help="download data only")

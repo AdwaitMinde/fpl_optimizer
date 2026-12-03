@@ -200,8 +200,15 @@ def main(out):
     (entry / "transfers.json").write_text(json.dumps([
         {"element_in": squad[3]["id"], "element_in_cost": squad[3]["now_cost"] - 3, "element_out": 1,
          "element_out_cost": 45, "event": 12, "time": "2026-11-20T10:00:00Z"}]))
-    picks = [{"element": e["id"], "position": i + 1, "multiplier": 1} for i, e in enumerate(squad)]
-    (entry / "event" / str(LAST_DONE) / "picks.json").write_text(json.dumps({"active_chip": None, "picks": picks}))
+    picks = [{"element": e["id"], "position": i + 1, "multiplier": 2 if i == 0 else 1,
+              "is_captain": i == 0, "is_vice_captain": i == 1} for i, e in enumerate(squad)]
+    # Same squad/captain reused across a few earlier GWs too (simplification --
+    # the real squad obviously wasn't literally identical back then) so
+    # backtest.decision_log() has more than one GW of picks history to compare.
+    for gw in (9, 10, 11, 12, LAST_DONE):
+        d = entry / "event" / str(gw)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "picks.json").write_text(json.dumps({"active_chip": None, "picks": picks}))
     print(f"wrote fake API to {raw} ({len(elements)} players, squad cost {99.5 - budget:.1f})")
 
 
