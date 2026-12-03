@@ -19,6 +19,7 @@ TEAM_HALF_LIFE = 10.0
 FINISHING_WEIGHT = 0.2   # share of real goals/assists blended into xG/xA
 RATE_PRIOR = 8.0         # matches of positional average mixed into each per-90 rate
 BONUS_PRIOR = 8.0
+START_PRIOR = 0.5        # games of evidence before trusting start/sub rate over the prior
 DEF_FACTOR_CLIP = (0.8, 1.25)  # how far a player's own xGC record can nudge the team's clean-sheet math
 
 
@@ -145,10 +146,19 @@ def player_params(season, upto_gw, half_life=None):
         return v.groupby(h["element"]).sum().reindex(out.index, fill_value=0.0)
 
     W = h["w"].groupby(h["element"]).sum().reindex(out.index, fill_value=0.0)
-    k = 0.5
     out["games"] = h.groupby("element").size().reindex(out.index, fill_value=0)
-    out["p_start"] = (wsum("started") + k * defaults["p_start"]) / (W + k)
-    out["p_sub"] = (wsum("subbed_on") + k * defaults["p_sub"]) / (W + k)
+
+    # The recency-weighted rate (how often they started, weighted toward
+    # recent games) is blended with the prior using *unweighted* games played
+    # as the evidence size -- same split as the per-90 rates below. Sizing
+    # the shrinkage on W (the weighted sum) instead would cap it: W approaches
+    # a fixed ceiling (~1/(1-0.5**(1/half_life))) no matter how long a player
+    # has been ever-present, so a nailed starter could never clear ~94%.
+    recent_start = (wsum("started") / W.replace(0, np.nan)).fillna(defaults["p_start"])
+    recent_sub = (wsum("subbed_on") / W.replace(0, np.nan)).fillna(defaults["p_sub"])
+    trust = out["games"] / (out["games"] + START_PRIOR)
+    out["p_start"] = trust * recent_start + (1 - trust) * defaults["p_start"]
+    out["p_sub"] = trust * recent_sub + (1 - trust) * defaults["p_sub"]
 
     ws = wsum("started")
     out["mins_start"] = np.where(ws > 0, wsum("minutes", h["started"]) / ws.replace(0, 1), defaults["mins_start"])

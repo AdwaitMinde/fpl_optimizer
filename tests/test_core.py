@@ -3,6 +3,7 @@ from collections import Counter
 import pytest  # noqa: F401
 
 from fpl.config import MAX_PER_CLUB, SQUAD_COUNT
+from fpl.model import player_params
 from fpl.optimizer import Settings, optimize
 from fpl.squad import _sell_price, free_transfers
 
@@ -31,6 +32,23 @@ def test_projections_sane(world):
     assert 3 < xp.max() < 15
     injured = season.players[(season.players["status"] == "i") & (season.players["chance_of_playing_next_round"] == 0)]
     assert (xp.loc[injured.index] == 0).all()
+
+
+def test_p_start_not_capped_for_ever_present_player(world):
+    season, _, proj = world
+    gw = season.next_gw
+    params = proj.params
+    everpresent = params[(params["games"] >= 10) & (params["p_start"] > 0.9)]
+    assert len(everpresent), "expected at least one nailed starter by this many games"
+    assert everpresent["p_start"].max() > 0.97
+
+    # early season (few games played): shrinkage toward the prior should
+    # still dominate for a player who's started only 1 of 2 appearances
+    early = player_params(season, upto_gw=3)
+    thin = early[(early["games"] <= 2) & (early["games"] > 0)]
+    one_of_two = thin[(thin["p_start"] > 0.3) & (thin["p_start"] < 0.7)]
+    assert len(one_of_two), "expected a thin-evidence player with a mixed start record"
+    assert one_of_two["p_start"].max() < 0.97
 
 
 def _check_week(week, season, state, chip=None):
