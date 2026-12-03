@@ -95,7 +95,7 @@ def build_context(args):
     gws = list(range(season.next_gw, min(38, season.next_gw + args.horizon - 1) + 1))
     log(f"Projecting GW{gws[0]}-{gws[-1]}...")
     cong = _load_congestion(season, args, gws)
-    proj = project(season, gws, congestion=cong, overrides=ov)
+    proj = project(season, gws, congestion=cong, overrides=ov, suspension_risk=args.suspension_risk)
 
     locked = tuple(dict.fromkeys(resolve_players(season, args.lock) + ov.lock))
     banned = tuple(dict.fromkeys(resolve_players(season, args.ban) + ov.ban))
@@ -217,6 +217,8 @@ def _add_plan_args(p):
     p.add_argument("--decay", type=float, default=0.85)
     p.add_argument("--time-limit", type=int, default=90)
     p.add_argument("--no-overrides", action="store_true", help="ignore overrides.yaml")
+    p.add_argument("--suspension-risk", action="store_true",
+                   help="cut availability a little the GW after a likely booking (off by default)")
 
 
 def main(argv=None):

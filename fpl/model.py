@@ -14,7 +14,9 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from .config import PEN_CONVERSION, PEN_HISTORY_DISCOUNT, PENS_PER_MATCH
+from .config import (
+    PEN_CONVERSION, PEN_HISTORY_DISCOUNT, PENS_PER_MATCH, SUSPENSION_RISK_CUT, YELLOW_BAN_THRESHOLDS,
+)
 
 PLAYER_HALF_LIFE = 4.0   # gameweeks (tuned on 2026/27 GW6-13)
 TUNING_WINDOW = (6, 13)  # GW range PLAYER_HALF_LIFE above was tuned on -- backtest.py warns if asked
@@ -215,6 +217,24 @@ def player_params(season, upto_gw, half_life=None):
     return out
 
 
+def yellow_card_risk(season, thresholds=None):
+    """Players currently one booking away from an automatic ban, as of the
+    gameweek about to be projected (season.next_gw). Returns {player id:
+    (cumulative yellows so far, threshold that applies)} -- empty once the
+    cumulative-yellows cut-offs in YELLOW_BAN_THRESHOLDS run out (no window
+    covers season.next_gw), or if there's no history yet."""
+    thresholds = thresholds or YELLOW_BAN_THRESHOLDS
+    h = season.history
+    if not len(h):
+        return {}
+    threshold = next((t for cutoff, t in sorted(thresholds) if season.next_gw <= cutoff), None)
+    if threshold is None:
+        return {}
+    cum = h[h["round"] <= season.current_gw].groupby("element")["yellow_cards"].sum()
+    at_risk = cum[cum >= threshold - 1]
+    return {int(pid): (int(n), threshold) for pid, n in at_risk.items()}
+
+
 def availability(status, chance, k):
     """Chance a player is available k gameweeks after the next deadline (k=0 is next GW)."""
     if status == "a":
@@ -259,7 +279,7 @@ class Projection:
     params: pd.DataFrame
 
 
-def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrides=None):
+def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrides=None, suspension_risk=False):
     gws = list(gws)
     upto_gw = upto_gw or gws[0]
     strength = team_strength(season, upto_gw)
@@ -309,6 +329,14 @@ def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrid
                       zip(r["status"], r["chance_of_playing_next_round"], r["gw"])]
     else:
         r["avail"] = 1.0
+
+    if suspension_risk:
+        # The GW right after the one a likely booking would happen in --
+        # not next_gw itself, they're still expected to play that one.
+        risk_gw = first + 1
+        for pid in yellow_card_risk(season):
+            mask = (r["player"] == pid) & (r["gw"] == risk_gw)
+            r.loc[mask, "avail"] *= SUSPENSION_RISK_CUT
 
     if overrides is not None:
         for pid, per_gw in overrides.availability.items():

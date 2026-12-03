@@ -43,6 +43,18 @@ HIT_COST = 4
 # (roughly the recent-seasons EPL average); confirm/adjust it for this
 # season if it's drifted. PEN_CONVERSION is goals scored per penalty taken
 # (penalty conversion rate), also a league-wide figure.
+# Automatic-ban cut-offs: (gameweek cut-off, cumulative league yellow cards
+# that trigger a ban if reached by then). These shift occasionally -- this
+# season's figures haven't been independently confirmed, so check them
+# against the current FA/PL disciplinary rules before trusting the "one
+# booking from a ban" flag.
+YELLOW_BAN_THRESHOLDS = [(19, 5), (32, 10)]
+# How much to discount a player's availability for the GW after a likely
+# booking, when --suspension-risk is passed (off by default -- see
+# model.project()). 0.9 = a modest 10% cut, not a hard zero-out, since a
+# yellow this close to a threshold is a real possibility, not a certainty.
+SUSPENSION_RISK_CUT = 0.9
+
 PENS_PER_MATCH = 0.27
 PEN_CONVERSION = 0.78
 # How much of the forward penalty estimate to assume is *already* baked into

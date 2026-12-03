@@ -3,6 +3,7 @@ import json
 import pandas as pd
 
 from .config import CHIP_LABEL, POS_NAME
+from .model import yellow_card_risk
 
 
 class Fmt:
@@ -25,11 +26,11 @@ def _table(df, floatfmt=".2f"):
     return df.to_markdown(index=False, floatfmt=floatfmt)
 
 
-def _reasons_for(season, proj, pid):
+def _reasons_for(season, proj, pid, yellow_risk=None):
     """The 'check before the deadline' reasons for one player: status/news
-    flags, general rotation risk, and (when present) the fixture-congestion
-    signal from congestion.py. Shared with ask.py so both surfaces explain a
-    player the same way."""
+    flags, general rotation risk, suspension risk, and (when present) the
+    fixture-congestion signal from congestion.py. Shared with ask.py so both
+    surfaces explain a player the same way."""
     p = season.players
     gw = season.next_gw
     r = p.loc[pid]
@@ -40,6 +41,10 @@ def _reasons_for(season, proj, pid):
         reasons.append(f"status '{r.status}'" + (f", {int(chance)}% to play" if chance == chance else ""))
     if r.news:
         reasons.append(f"news: {r.news}")
+    yellow_risk = yellow_card_risk(season) if yellow_risk is None else yellow_risk
+    if pid in yellow_risk:
+        n, threshold = yellow_risk[pid]
+        reasons.append(f"one booking from a ban ({n}/{threshold} league yellows)")
     if pstart < 0.6 and proj.xp.at[pid, gw] > 0:
         reasons.append(f"rotation risk, starts {pstart:.0%} of games")
     row = proj.rows[(proj.rows["player"] == pid) & (proj.rows["gw"] == gw)]
@@ -57,8 +62,9 @@ def _reasons_for(season, proj, pid):
 
 def _flags(season, proj, pids):
     out = []
+    yellow_risk = yellow_card_risk(season)
     for pid in pids:
-        reasons = _reasons_for(season, proj, pid)
+        reasons = _reasons_for(season, proj, pid, yellow_risk)
         if reasons:
             out.append(f"- **{season.players.at[pid, 'web_name']}**: " + "; ".join(reasons))
     return out
