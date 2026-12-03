@@ -183,7 +183,7 @@ def cmd_ask(args):
 def cmd_backtest(args):
     api = FPL(RAW_DIR, offline=args.offline)
     season = load_season(api)
-    df = backtest.run(season, args.start, args.end)
+    df = backtest.run(season, args.start, args.end, holdout_from=args.holdout_from)
     pd.set_option("display.width", 160)
     print(df.round(3).to_string(index=False))
     print()
@@ -237,6 +237,7 @@ def main(argv=None):
     b.add_argument("--offline", action="store_true")
     b.add_argument("--start", type=int)
     b.add_argument("--end", type=int)
+    b.add_argument("--holdout-from", type=int, help="only score GWs from this one on (out-of-sample check)")
     b.set_defaults(func=cmd_backtest)
 
     f = sub.add_parser("fetch", help="download data only")

@@ -15,6 +15,8 @@ import numpy as np
 import pandas as pd
 
 PLAYER_HALF_LIFE = 4.0   # gameweeks (tuned on 2026/27 GW6-13)
+TUNING_WINDOW = (6, 13)  # GW range PLAYER_HALF_LIFE above was tuned on -- backtest.py warns if asked
+                          # to score any of these GWs, since that would be partly in-sample
 TEAM_HALF_LIFE = 10.0
 FINISHING_WEIGHT = 0.2   # share of real goals/assists blended into xG/xA
 TEAM_FINISHING_WEIGHT = 0.3  # share of real goals blended into team xG (tuned separately, see model.py backtest notes)
