@@ -1,0 +1,90 @@
+from collections import Counter
+
+import pytest  # noqa: F401
+
+from fpl.config import MAX_PER_CLUB, SQUAD_COUNT
+from fpl.optimizer import Settings, optimize
+from fpl.squad import _sell_price, free_transfers
+
+
+def test_sell_price():
+    assert _sell_price(5.0, 5.3) == 5.1
+    assert _sell_price(5.0, 5.4) == 5.2
+    assert _sell_price(5.0, 4.8) == 4.8
+    assert _sell_price(7.5, 7.5) == 7.5
+
+
+def test_free_transfers_banking():
+    rows = [{"event": e, "event_transfers": t} for e, t in [(1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0)]]
+    assert free_transfers(rows, 1, {}) == 5          # capped at 5
+    rows = [{"event": 1, "event_transfers": 0}, {"event": 2, "event_transfers": 0}, {"event": 3, "event_transfers": 3}]
+    assert free_transfers(rows, 1, {}) == 1          # hit taken, back to 1
+    rows = [{"event": 1, "event_transfers": 0}, {"event": 2, "event_transfers": 0}, {"event": 3, "event_transfers": 12}]
+    assert free_transfers(rows, 1, {3: "wildcard"}) == 2  # wildcard keeps them
+
+
+def test_projections_sane(world):
+    season, _, proj = world
+    gw = season.next_gw
+    xp = proj.xp[gw]
+    assert xp.min() >= 0
+    assert 3 < xp.max() < 15
+    injured = season.players[(season.players["status"] == "i") & (season.players["chance_of_playing_next_round"] == 0)]
+    assert (xp.loc[injured.index] == 0).all()
+
+
+def _check_week(week, season, state, chip=None):
+    p = season.players
+    squad = week.lineup + week.bench
+    assert len(squad) == 15 and len(week.lineup) == 11
+    assert Counter(p.loc[squad, "element_type"]) == Counter(SQUAD_COUNT)
+    assert max(Counter(p.loc[squad, "team"]).values()) <= MAX_PER_CLUB
+    xi = Counter(p.loc[week.lineup, "element_type"])
+    assert xi[1] == 1 and 3 <= xi[2] <= 5 and 2 <= xi[3] <= 5 and 1 <= xi[4] <= 3
+    assert week.captain in week.lineup and week.vice in week.lineup and week.captain != week.vice
+    assert week.bank_after >= -1e-6
+
+
+@pytest.mark.parametrize("chip", [None, "wildcard", "freehit", "bboost", "3xc"])
+def test_plans_are_legal(world, chip):
+    season, state, proj = world
+    gw = season.next_gw
+    chips = {gw + 1: chip} if chip else {}
+    plan = optimize(proj.xp, season.players, state, chips, Settings(time_limit=60))
+    assert plan.weeks, plan.status
+    squad = set(state.squad)
+    ft = state.ft
+    for w in plan.weeks:
+        _check_week(w, season, state)
+        assert w.ft_before == ft
+        if w.chip == "freehit":
+            assert not w.buys
+        else:
+            assert set(w.sells) <= squad
+            squad = (squad - set(w.sells)) | set(w.buys)
+            assert squad == set(w.lineup + w.bench)
+        if w.chip in ("wildcard", "freehit"):
+            assert w.hits == 0
+        else:
+            assert w.hits == max(0, len(w.buys) - ft)
+            ft = min(5, max(ft - len(w.buys), 0) + 1)
+    # for a free hit the loop above already checks the squad reverts: the week
+    # after must equal the pre-FH squad plus that week's transfers
+
+
+def test_frozen_plan_makes_no_moves(world):
+    season, state, proj = world
+    plan = optimize(proj.xp, season.players, state, {}, Settings(freeze=True))
+    assert all(not w.buys and not w.hits for w in plan.weeks)
+
+
+def test_budget_respected(world):
+    season, state, proj = world
+    poor = type(state)(**{**state.__dict__, "bank": 0.0})
+    plan = optimize(proj.xp, season.players, poor, {}, Settings(time_limit=60))
+    p = season.players
+    bank = 0.0
+    for w in plan.weeks:
+        bank += sum(poor.sell_price.get(x, p.at[x, "now_cost"]) for x in w.sells)
+        bank -= sum(p.at[x, "now_cost"] for x in w.buys)
+        assert bank >= -1e-6

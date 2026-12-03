@@ -1,0 +1,218 @@
+{
+  "team": "AdFc",
+  "next_gw": 14,
+  "ft": 1,
+  "bank": 5.4,
+  "weeks": [
+    {
+      "gw": 14,
+      "chip": "wildcard",
+      "hits": 0,
+      "ft_before": 1,
+      "bank_after": 8.6,
+      "out": [
+        "Raya",
+        "Calafiori",
+        "Rogers",
+        "Tavernier",
+        "Van Hecke",
+        "Palmer",
+        "Mitchell",
+        "Isak",
+        "Hume"
+      ],
+      "in": [
+        "Gabriel",
+        "Hill",
+        "Gro\u00df",
+        "N.Jackson",
+        "Rudoni",
+        "Muharemovi\u0107",
+        "Trafford",
+        "Gibbs-White",
+        "Silva"
+      ],
+      "captain": "Barnes",
+      "vice": "N.Jackson",
+      "xi": [
+        "Trafford",
+        "Hill",
+        "Silva",
+        "Muharemovi\u0107",
+        "Barnes",
+        "Wirtz",
+        "Gibbs-White",
+        "Rudoni",
+        "N.Jackson",
+        "Evanilson",
+        "Barry"
+      ],
+      "bench": [
+        "Verbruggen",
+        "Gabriel",
+        "Gro\u00df",
+        "De Cuyper"
+      ],
+      "xp": 57.73
+    },
+    {
+      "gw": 15,
+      "chip": null,
+      "hits": 0,
+      "ft_before": 1,
+      "bank_after": 0.1,
+      "out": [
+        "N.Jackson"
+      ],
+      "in": [
+        "Haaland"
+      ],
+      "captain": "Haaland",
+      "vice": "Barnes",
+      "xi": [
+        "Verbruggen",
+        "De Cuyper",
+        "Gabriel",
+        "Hill",
+        "Barnes",
+        "Gibbs-White",
+        "Gro\u00df",
+        "Wirtz",
+        "Rudoni",
+        "Haaland",
+        "Barry"
+      ],
+      "bench": [
+        "Trafford",
+        "Evanilson",
+        "Silva",
+        "Muharemovi\u0107"
+      ],
+      "xp": 55.67
+    },
+    {
+      "gw": 16,
+      "chip": null,
+      "hits": 0,
+      "ft_before": 1,
+      "bank_after": 0.1,
+      "out": [],
+      "in": [],
+      "captain": "Haaland",
+      "vice": "Evanilson",
+      "xi": [
+        "Trafford",
+        "Hill",
+        "Silva",
+        "Gabriel",
+        "De Cuyper",
+        "Muharemovi\u0107",
+        "Gro\u00df",
+        "Gibbs-White",
+        "Wirtz",
+        "Haaland",
+        "Evanilson"
+      ],
+      "bench": [
+        "Verbruggen",
+        "Barnes",
+        "Barry",
+        "Rudoni"
+      ],
+      "xp": 59.25
+    },
+    {
+      "gw": 17,
+      "chip": null,
+      "hits": 0,
+      "ft_before": 2,
+      "bank_after": 0.1,
+      "out": [],
+      "in": [],
+      "captain": "Gibbs-White",
+      "vice": "Haaland",
+      "xi": [
+        "Verbruggen",
+        "Gabriel",
+        "Hill",
+        "Silva",
+        "Gibbs-White",
+        "Barnes",
+        "Wirtz",
+        "Rudoni",
+        "Gro\u00df",
+        "Haaland",
+        "Barry"
+      ],
+      "bench": [
+        "Trafford",
+        "Muharemovi\u0107",
+        "Evanilson",
+        "De Cuyper"
+      ],
+      "xp": 55.03
+    },
+    {
+      "gw": 18,
+      "chip": null,
+      "hits": 0,
+      "ft_before": 3,
+      "bank_after": 0.1,
+      "out": [],
+      "in": [],
+      "captain": "Evanilson",
+      "vice": "Barnes",
+      "xi": [
+        "Trafford",
+        "Hill",
+        "Silva",
+        "Muharemovi\u0107",
+        "Gabriel",
+        "Barnes",
+        "Wirtz",
+        "Gibbs-White",
+        "Evanilson",
+        "Haaland",
+        "Barry"
+      ],
+      "bench": [
+        "Verbruggen",
+        "Rudoni",
+        "Gro\u00df",
+        "De Cuyper"
+      ],
+      "xp": 55.95
+    },
+    {
+      "gw": 19,
+      "chip": null,
+      "hits": 0,
+      "ft_before": 4,
+      "bank_after": 0.1,
+      "out": [],
+      "in": [],
+      "captain": "Wirtz",
+      "vice": "Gro\u00df",
+      "xi": [
+        "Trafford",
+        "Gabriel",
+        "Muharemovi\u0107",
+        "Hill",
+        "De Cuyper",
+        "Wirtz",
+        "Gro\u00df",
+        "Gibbs-White",
+        "Barnes",
+        "Evanilson",
+        "Haaland"
+      ],
+      "bench": [
+        "Verbruggen",
+        "Silva",
+        "Barry",
+        "Rudoni"
+      ],
+      "xp": 59.4
+    }
+  ]
+}

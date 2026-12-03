@@ -1,0 +1,307 @@
+"""Expected points.
+
+Two parts:
+  * team strength: attack/defence multipliers fitted on team xG (blended with
+    real goals), recency weighted, shrunk towards average
+  * player model: start/sub probabilities, minutes, and per-90 rates for each
+    scoring event, shrunk towards the positional average
+
+xP for a fixture = scoring rules applied to those rates, scaled by the
+fixture's expected goals for/against and by availability.
+"""
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+PLAYER_HALF_LIFE = 4.0   # gameweeks (tuned on 2026/27 GW6-13)
+TEAM_HALF_LIFE = 10.0
+FINISHING_WEIGHT = 0.2   # share of real goals/assists blended into xG/xA
+RATE_PRIOR = 8.0         # matches of positional average mixed into each per-90 rate
+BONUS_PRIOR = 8.0
+DEF_FACTOR_CLIP = (0.8, 1.25)  # how far a player's own xGC record can nudge the team's clean-sheet math
+
+
+@dataclass
+class TeamStrength:
+    mu: float
+    home: float
+    att: dict
+    dfn: dict
+
+    def goals(self, team, opp, is_home):
+        venue = self.home if is_home else 1 / self.home
+        return self.mu * self.att.get(team, 1.0) * self.dfn.get(opp, 1.0) * venue
+
+
+def team_strength(season, upto_gw, half_life=None, prior_games=3.0):
+    half_life = half_life or TEAM_HALF_LIFE
+    fx = season.fixtures
+    played = fx[fx["finished"] & (fx["event"] < upto_gw)]
+    teams = sorted(set(fx["team_h"]) | set(fx["team_a"]))
+
+    h = season.history
+    if len(h):
+        team_xg = h[h["round"] < upto_gw].groupby(["fixture", "team"])["expected_goals"].sum()
+    else:
+        team_xg = pd.Series(dtype=float)
+
+    rows = []
+    for f in played.itertuples():
+        w = 0.5 ** ((upto_gw - 1 - f.event) / half_life)
+        for att, dfn, goals, home in ((f.team_h, f.team_a, f.team_h_score, 1), (f.team_a, f.team_h, f.team_a_score, 0)):
+            xg = team_xg.get((f.id, att), np.nan)
+            g = goals if np.isnan(xg) else 0.7 * xg + 0.3 * goals
+            rows.append((att, dfn, float(g), w, home))
+
+    if not rows:
+        return TeamStrength(1.35, 1.1, {t: 1.0 for t in teams}, {t: 1.0 for t in teams})
+
+    d = pd.DataFrame(rows, columns=["att", "dfn", "g", "w", "home"])
+    mu = np.average(d["g"], weights=d["w"])
+    hg = np.average(d.loc[d.home == 1, "g"], weights=d.loc[d.home == 1, "w"])
+    ag = np.average(d.loc[d.home == 0, "g"], weights=d.loc[d.home == 0, "w"])
+    home = float(np.clip(np.sqrt(hg / ag), 1.0, 1.25)) if ag > 0 else 1.1
+
+    att = pd.Series(1.0, index=teams)
+    dfn = pd.Series(1.0, index=teams)
+    venue = np.where(d["home"] == 1, home, 1 / home)
+    wg = d["w"] * d["g"]
+    for _ in range(25):
+        base = d["w"] * mu * venue
+        num = wg.groupby(d["att"]).sum().reindex(teams, fill_value=0) + prior_games * mu
+        den = (base * d["dfn"].map(dfn)).groupby(d["att"]).sum().reindex(teams, fill_value=0) + prior_games * mu
+        att = num / den
+        att /= att.mean()
+
+        num = wg.groupby(d["dfn"]).sum().reindex(teams, fill_value=0) + prior_games * mu
+        den = (base * d["att"].map(att)).groupby(d["dfn"]).sum().reindex(teams, fill_value=0) + prior_games * mu
+        dfn = num / den
+        dfn /= dfn.mean()
+
+    return TeamStrength(float(mu), home, att.to_dict(), dfn.to_dict())
+
+
+def _drop_absences(h, status):
+    """A starter who suddenly plays zero minutes for a run of games was almost
+    always injured or banned, not dropped, so those games shouldn't drag down
+    his start probability. Only runs that sit between two starts count (or a
+    run still going for a player flagged unavailable right now). Squad players
+    who just don't get on the pitch keep their zeros."""
+    h = h.sort_values(["element", "round"]).copy()
+    zero = h["minutes"] == 0
+    el = h["element"]
+    run_id = (zero != zero.groupby(el).shift()).cumsum()
+    first = h.groupby(run_id).cumcount() == 0
+    started = h["starts"] > 0
+
+    prev_started = started.groupby(el).shift(1)
+    before = prev_started.where(first).groupby(run_id).transform("first").eq(True)
+    next_started = started.groupby(el).shift(-1)
+    last_in_run = h.groupby(run_id).cumcount(ascending=False) == 0
+    after = next_started.where(last_in_run).groupby(run_id).transform("last")
+    is_last_run = run_id == run_id.groupby(el).transform("max")
+    flagged = el.map(status).isin(["i", "s", "d"])
+
+    absent = zero & before & (after.eq(True) | (is_last_run & flagged))
+    return h[~absent]
+
+
+def player_params(season, upto_gw, half_life=None):
+    half_life = half_life or PLAYER_HALF_LIFE
+    players = season.players
+    h = season.history
+    h = h[h["round"] < upto_gw].copy() if len(h) else h
+
+    out = pd.DataFrame(index=players.index)
+    out["pos"] = players["element_type"]
+
+    defaults = {
+        "p_start": 0.25, "p_sub": 0.10, "mins_start": 82.0, "mins_sub": 20.0,
+        "p60_start": 0.88, "xg90": 0.0, "xa90": 0.0, "bonus90": 0.0,
+        "saves90": 0.0, "yc90": 0.1, "rc90": 0.0, "p_dc": 0.0, "games": 0.0,
+        "def_factor": 1.0,
+    }
+    if not len(h):
+        for k, v in defaults.items():
+            out[k] = v
+        return out
+
+    h = _drop_absences(h, players["status"].to_dict())
+    h["w"] = 0.5 ** ((upto_gw - 1 - h["round"]) / half_life)
+    h["pos"] = h["element"].map(players["element_type"])
+    h["started"] = (h["starts"] > 0).astype(float)
+    h["subbed_on"] = ((h["starts"] == 0) & (h["minutes"] > 0)).astype(float)
+    h["full"] = (h["minutes"] >= 60).astype(float)
+    h["m90"] = h["minutes"] / 90
+    fw = FINISHING_WEIGHT
+    h["xg"] = (1 - fw) * h["expected_goals"] + fw * h["goals_scored"]
+    h["xa"] = (1 - fw) * h["expected_assists"] + fw * h["assists"]
+    thr = h["pos"].map(season.scoring["dc_threshold"])
+    h["dc_hit"] = ((h["defensive_contribution"].fillna(0) >= thr) & (h["full"] == 1)).astype(float)
+
+    def wsum(col, mask=None):
+        v = h["w"] * h[col] if mask is None else h["w"] * h[col] * mask
+        return v.groupby(h["element"]).sum().reindex(out.index, fill_value=0.0)
+
+    W = h["w"].groupby(h["element"]).sum().reindex(out.index, fill_value=0.0)
+    k = 0.5
+    out["games"] = h.groupby("element").size().reindex(out.index, fill_value=0)
+    out["p_start"] = (wsum("started") + k * defaults["p_start"]) / (W + k)
+    out["p_sub"] = (wsum("subbed_on") + k * defaults["p_sub"]) / (W + k)
+
+    ws = wsum("started")
+    out["mins_start"] = np.where(ws > 0, wsum("minutes", h["started"]) / ws.replace(0, 1), defaults["mins_start"])
+    out["p60_start"] = (wsum("full", h["started"]) + 1 * defaults["p60_start"]) / (ws + 1)
+    wsub = wsum("subbed_on")
+    out["mins_sub"] = np.where(wsub > 0, wsum("minutes", h["subbed_on"]) / wsub.replace(0, 1), defaults["mins_sub"])
+    out["mins_sub"] = out["mins_sub"].clip(5, 45)
+
+    # Per-90 rates: the recency-weighted rate says where a player is now, the
+    # unweighted minutes say how much evidence there is. Shrinkage towards the
+    # positional mean is sized on the evidence, otherwise a nailed starter with
+    # 1,000+ minutes gets pulled halfway to average just because old games are
+    # down-weighted.
+    played = h[h["minutes"] > 0]
+    wm90 = wsum("m90")
+    m90 = h["m90"].groupby(h["element"]).sum().reindex(out.index, fill_value=0.0)
+    for col, name in [("xg", "xg90"), ("xa", "xa90"), ("bonus", "bonus90"),
+                      ("saves", "saves90"), ("yellow_cards", "yc90"), ("red_cards", "rc90")]:
+        pos_rate = (played.groupby("pos")[col].sum() / played.groupby("pos")["m90"].sum()).fillna(0)
+        prior = out["pos"].map(pos_rate).fillna(0)
+        recent = (wsum(col) / wm90.replace(0, np.nan)).fillna(prior)
+        n = BONUS_PRIOR if col == "bonus" else RATE_PRIOR
+        trust = m90 / (m90 + n)
+        out[name] = trust * recent + (1 - trust) * prior
+
+    # Personal defensive factor: nudges the clean-sheet/conceded-goals math
+    # by comparing each player's own recency-weighted xGC/90 (expected
+    # goals conceded by their team while they were on the pitch) against
+    # their team's overall recency-weighted average. team_strength()'s
+    # fixture rating stays the primary signal -- this only refines it per
+    # player, e.g. for a defender whose own appearances have run leakier or
+    # tighter than the team average predicts. Same evidence-sized
+    # shrinkage as the per-90 rates above, clipped so a thin sample can't
+    # swing it far.
+    wm90_h = h["w"] * h["m90"]
+    team_xgc90 = ((h["w"] * h["expected_goals_conceded"]).groupby(h["team"]).sum()
+                  / wm90_h.groupby(h["team"]).sum().replace(0, np.nan))
+    prior_rate = players["team"].map(team_xgc90)
+    player_xgc90 = wsum("expected_goals_conceded") / wm90.replace(0, np.nan)
+    trust = m90 / (m90 + RATE_PRIOR)
+    blended_rate = trust * player_xgc90.fillna(prior_rate) + (1 - trust) * prior_rate
+    out["def_factor"] = (blended_rate / prior_rate.replace(0, np.nan)).fillna(1.0).clip(*DEF_FACTOR_CLIP)
+
+    full = h[h["full"] == 1]
+    pos_dc = full.groupby("pos")["dc_hit"].mean().fillna(0) if season.has_dc_data else pd.Series(dtype=float)
+    prior = out["pos"].map(pos_dc).fillna(0)
+    out["p_dc"] = (wsum("dc_hit") + 3 * prior) / (wsum("full") + 3)
+    out.loc[out["pos"] == 1, "p_dc"] = 0.0
+    return out
+
+
+def availability(status, chance, k):
+    """Chance a player is available k gameweeks after the next deadline (k=0 is next GW)."""
+    if status == "a":
+        return 1.0
+    if status in ("u", "n"):
+        return 0.0
+    if status == "s":
+        return 0.0 if k == 0 else 1.0
+    c = (chance / 100.0) if chance == chance else (0.75 if status == "d" else 0.0)
+    step = 0.5 if status == "d" else 0.25
+    return min(1.0, c + (1 - c) * min(1.0, k * step))
+
+
+def _expected_floor(lam, n):
+    # E[floor(X/n)] for X ~ Poisson(lam), close enough for n = 2 or 3
+    if n == 2:
+        return lam / 2 - 0.25 + np.exp(-2 * lam) / 4
+    return np.maximum(0.0, lam / n - (n - 1) / (2 * n) * (1 - np.exp(-lam)))
+
+
+@dataclass
+class Projection:
+    xp: pd.DataFrame          # index player, columns gw
+    rows: pd.DataFrame        # one row per player-fixture with components
+    strength: TeamStrength
+    params: pd.DataFrame
+
+
+def project(season, gws, upto_gw=None, use_status=True, congestion=None):
+    gws = list(gws)
+    upto_gw = upto_gw or gws[0]
+    strength = team_strength(season, upto_gw)
+    params = player_params(season, upto_gw)
+    sc = season.scoring
+    players = season.players
+
+    fx = season.fixtures[season.fixtures["event"].isin(gws)]
+    sides = pd.concat([
+        pd.DataFrame({"fixture": fx["id"], "gw": fx["event"], "team": fx["team_h"], "opp": fx["team_a"], "home": True}),
+        pd.DataFrame({"fixture": fx["id"], "gw": fx["event"], "team": fx["team_a"], "opp": fx["team_h"], "home": False}),
+    ])
+    r = players[["id", "team", "element_type", "status", "chance_of_playing_next_round"]].merge(sides, on="team")
+    r = r.rename(columns={"id": "player", "element_type": "pos"})
+    r = r.join(params.drop(columns="pos"), on="player")
+
+    first = gws[0]
+    if use_status:
+        r["avail"] = [availability(s, c, g - first) for s, c, g in
+                      zip(r["status"], r["chance_of_playing_next_round"], r["gw"])]
+    else:
+        r["avail"] = 1.0
+
+    r["gf"] = [strength.goals(t, o, hm) for t, o, hm in zip(r["team"], r["opp"], r["home"])]
+    r["ga"] = [strength.goals(o, t, not hm) for t, o, hm in zip(r["team"], r["opp"], r["home"])]
+    r["att_mult"] = r["gf"] / (strength.mu * r["team"].map(strength.att))
+    r["opp_mult"] = r["ga"] / (strength.mu * r["team"].map(strength.dfn))
+
+    r["congested"] = False
+    r["cong_mult"] = 1.0
+    r["cong_source"] = "none"
+    r["cong_rate_congested"] = np.nan
+    r["cong_rate_normal"] = np.nan
+    if congestion is not None:
+        flagged = congestion["flagged"]
+        eff = congestion["effects"]
+        is_flagged = pd.Series([(t, g) in flagged for t, g in zip(r["team"], r["gw"])], index=r.index)
+        r["congested"] = is_flagged
+        r.loc[is_flagged, "cong_mult"] = r.loc[is_flagged, "player"].map(eff["mult"]).fillna(1.0)
+        r.loc[is_flagged, "cong_source"] = r.loc[is_flagged, "player"].map(eff["source"]).fillna("none")
+        r["cong_rate_congested"] = r["player"].map(eff["rate_congested"])
+        r["cong_rate_normal"] = r["player"].map(eff["rate_normal"])
+
+    ps = r["p_start"] * r["avail"] * r["cong_mult"]
+    pb = r["p_sub"] * r["avail"]
+    r["p_app"] = (ps + pb).clip(upper=1.0)
+    r["p60"] = ps * r["p60_start"]
+    r["e_min"] = ps * r["mins_start"] + pb * r["mins_sub"]
+    m = r["e_min"] / 90
+
+    r["e_goals"] = r["xg90"] * r["att_mult"] * m
+    r["e_assists"] = r["xa90"] * r["att_mult"] * m
+    r["eff_ga"] = r["ga"] * r["def_factor"]
+    r["p_cs"] = np.exp(-r["eff_ga"])
+    r["e_saves"] = r["saves90"] * r["opp_mult"] * m
+    r["e_bonus"] = r["bonus90"] * (0.6 + 0.4 * r["att_mult"]) * m
+    pos = r["pos"]
+
+    pts = (
+        sc["short_play"] * r["p_app"]
+        + (sc["long_play"] - sc["short_play"]) * r["p60"]
+        + pos.map(sc["goals"]) * r["e_goals"]
+        + sc["assist"] * r["e_assists"]
+        + pos.map(sc["clean_sheet"]) * r["p60"] * r["p_cs"]
+        + pos.map(sc["conceded_per_2"]) * _expected_floor(r["eff_ga"], 2) * m
+        + np.where(pos == 1, sc["saves_per_3"] * _expected_floor(r["e_saves"] / m.replace(0, 1), 3) * m, 0.0)
+        + r["e_bonus"]
+        + pos.map(sc["dc_points"]) * r["p60"] * r["p_dc"] * (0.85 + 0.15 * r["opp_mult"])
+        + sc["yellow"] * r["yc90"] * m
+        + sc["red"] * r["rc90"] * m
+    )
+    r["xp"] = pts.clip(lower=0)
+
+    xp = r.pivot_table(index="player", columns="gw", values="xp", aggfunc="sum")
+    xp = xp.reindex(index=players.index, columns=gws).fillna(0.0)
+    return Projection(xp=xp, rows=r, strength=strength, params=params)

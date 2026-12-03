@@ -1,0 +1,66 @@
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_dotenv(path):
+    """Minimal .env loader so API keys (FOOTBALL_DATA_API_KEY, etc.) don't
+    have to be retyped into the shell every run. Doesn't override a value
+    already set in the real environment. No new dependency -- just
+    KEY=value lines, '#' comments, optional quotes."""
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_dotenv(ROOT / ".env")
+
+DATA_DIR = Path(os.environ.get("FPL_DATA_DIR", ROOT / "data"))
+RAW_DIR = DATA_DIR / "raw"
+SNAPSHOT_DIR = DATA_DIR / "snapshots"
+REPORT_DIR = Path(os.environ.get("FPL_REPORT_DIR", ROOT / "reports"))
+
+POS_NAME = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
+
+SQUAD_COUNT = {1: 2, 2: 5, 3: 5, 4: 3}
+XI_MIN = {1: 1, 2: 3, 3: 2, 4: 1}
+XI_MAX = {1: 1, 2: 5, 3: 5, 4: 3}
+MAX_PER_CLUB = 3
+MAX_FT = 5
+HIT_COST = 4
+
+# Fallbacks only. The real values are read from bootstrap-static game_config
+# whenever the API provides them.
+DEFAULT_SCORING = {
+    "short_play": 1,
+    "long_play": 2,
+    "goals": {1: 10, 2: 6, 3: 5, 4: 4},
+    "assist": 3,
+    "clean_sheet": {1: 4, 2: 4, 3: 1, 4: 0},
+    "conceded_per_2": {1: -1, 2: -1, 3: 0, 4: 0},
+    "saves_per_3": 1,
+    "yellow": -1,
+    "red": -3,
+    "dc_points": {1: 0, 2: 2, 3: 2, 4: 2},
+    "dc_threshold": {1: 999, 2: 10, 3: 12, 4: 12},
+}
+
+# chip windows if bootstrap doesn't list them (2025/26 onwards: one set per half)
+DEFAULT_CHIPS = [
+    {"name": n, "start_event": s, "stop_event": e}
+    for s, e in [(1, 19), (20, 38)]
+    for n in ("wildcard", "freehit", "bboost", "3xc")
+]
+
+CHIP_LABEL = {
+    "wildcard": "Wildcard",
+    "freehit": "Free Hit",
+    "bboost": "Bench Boost",
+    "3xc": "Triple Captain",
+}

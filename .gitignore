@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+data/raw/
+data/external/
+.env
+fpl_raw.zip
+.claude/settings.local.json
