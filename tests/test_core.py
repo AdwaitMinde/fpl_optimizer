@@ -2,8 +2,9 @@ from collections import Counter
 
 import pytest  # noqa: F401
 
+from fpl import model
 from fpl.config import MAX_PER_CLUB, SQUAD_COUNT
-from fpl.model import player_params
+from fpl.model import player_params, team_strength
 from fpl.optimizer import Settings, optimize
 from fpl.squad import _sell_price, free_transfers
 
@@ -49,6 +50,21 @@ def test_p_start_not_capped_for_ever_present_player(world):
     one_of_two = thin[(thin["p_start"] > 0.3) & (thin["p_start"] < 0.7)]
     assert len(one_of_two), "expected a thin-evidence player with a mixed start record"
     assert one_of_two["p_start"].max() < 0.97
+
+
+def test_team_finishing_weight_is_wired_in(world, monkeypatch):
+    """TEAM_FINISHING_WEIGHT must actually control the xG/goals blend in
+    team_strength(), not just exist as an unused name next to a hardcoded
+    0.7/0.3 split."""
+    season, _, _ = world
+    gw = season.next_gw
+
+    monkeypatch.setattr(model, "TEAM_FINISHING_WEIGHT", 0.0)
+    pure_xg = team_strength(season, gw)
+    monkeypatch.setattr(model, "TEAM_FINISHING_WEIGHT", 1.0)
+    pure_goals = team_strength(season, gw)
+
+    assert pure_xg.att != pure_goals.att  # the fake data's xG and real goals aren't identical
 
 
 def _check_week(week, season, state, chip=None):

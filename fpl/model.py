@@ -17,6 +17,7 @@ import pandas as pd
 PLAYER_HALF_LIFE = 4.0   # gameweeks (tuned on 2026/27 GW6-13)
 TEAM_HALF_LIFE = 10.0
 FINISHING_WEIGHT = 0.2   # share of real goals/assists blended into xG/xA
+TEAM_FINISHING_WEIGHT = 0.3  # share of real goals blended into team xG (tuned separately, see model.py backtest notes)
 RATE_PRIOR = 8.0         # matches of positional average mixed into each per-90 rate
 BONUS_PRIOR = 8.0
 START_PRIOR = 0.5        # games of evidence before trusting start/sub rate over the prior
@@ -52,7 +53,7 @@ def team_strength(season, upto_gw, half_life=None, prior_games=3.0):
         w = 0.5 ** ((upto_gw - 1 - f.event) / half_life)
         for att, dfn, goals, home in ((f.team_h, f.team_a, f.team_h_score, 1), (f.team_a, f.team_h, f.team_a_score, 0)):
             xg = team_xg.get((f.id, att), np.nan)
-            g = goals if np.isnan(xg) else 0.7 * xg + 0.3 * goals
+            g = goals if np.isnan(xg) else (1 - TEAM_FINISHING_WEIGHT) * xg + TEAM_FINISHING_WEIGHT * goals
             rows.append((att, dfn, float(g), w, home))
 
     if not rows:
