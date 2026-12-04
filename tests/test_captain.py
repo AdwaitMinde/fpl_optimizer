@@ -170,6 +170,39 @@ def _isolate_component(rows, season, key, pos_value, n=200_000):
     return {pid: (with_it[pid] - without_it[pid]).mean() for pid in with_it}
 
 
+def _clean_sheet_rate(rows, season, pid, n=100_000):
+    """Isolate P(conceded == 0) for one player via the with/without
+    clean_sheet-value differencing trick, then divide out p60 (full/full is
+    independent of conceded in the sim) to get the conceded-only rate."""
+    r = rows[rows["player"] == pid].iloc[0]
+    base = {k: ({p: 0 for p in v} if isinstance(v, dict) else 0) for k, v in season.scoring.items()}
+    with_cs = dict(base)
+    with_cs["clean_sheet"] = {p: 1 for p in base["clean_sheet"]}
+    diff = (simulate(rows, with_cs, n=n)[pid] - simulate(rows, base, n=n)[pid]).mean()
+    return diff / r.p60, r
+
+
+def test_clean_sheet_rate_matches_p_cs_for_both_def_factor_directions(world):
+    """Regression test for the correlated path dropping def_factor entirely.
+    Needs one player with def_factor > 1 and one with < 1, each matched
+    against their own model.p_cs (which already bakes in their def_factor
+    via eff_ga)."""
+    season, _, proj = world
+    gw = season.next_gw
+    rows = proj.rows[proj.rows["gw"] == gw]
+
+    above = rows[rows["def_factor"] > 1.03]
+    below = rows[rows["def_factor"] < 0.97]
+    assert len(above) and len(below), "fixture data should produce both directions of def_factor"
+
+    for pool in (above.iloc[[0]], below.iloc[[0]]):
+        pid = int(pool.iloc[0].player)
+        fixture = int(pool.iloc[0].fixture)
+        fx_rows = rows[rows["fixture"] == fixture]
+        rate, r = _clean_sheet_rate(fx_rows, season, pid)
+        assert abs(rate - r.p_cs) < 0.01, (pid, r.def_factor, rate, r.p_cs)
+
+
 def test_sim_mean_goals_and_assists_match_e_goals_e_assists(world):
     """Regression test for the p_app double-count: _team_draws() divided by
     p_app once (restoring the "given appeared" rate the outer `* a` already

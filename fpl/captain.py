@@ -48,6 +48,28 @@ def _team_draws(team_rows, mult, rng, n):
     return app, full, goals, assists
 
 
+def _personal_conceded(rng, shared, lam, def_factor, n):
+    """`shared`: the realized goals this team actually conceded this draw --
+    the SAME array for every one of its players, which is what gives them
+    the same clean-sheet/conceded outcome. `def_factor` nudges that
+    personally for just this one player, the way model.py's eff_ga does,
+    without disturbing the shared value everyone else still uses: >1 adds
+    independent extra conceded goals on top (scaled off the same lambda the
+    shared draw used); <1 thins the shared count down via a binomial.
+    `lam` is a plain scalar (the opponent's gf rating, no multiplier) --
+    see simulate()'s docstring for why the conceded side doesn't use
+    GOAL_CORR_SHAPE's mixing. Both branches are then exactly Poisson(lam *
+    def_factor) = Poisson(eff_ga) (a sum of independent Poissons; Poisson
+    thinning), so P(==0) lands on exp(-eff_ga) = p_cs exactly, not just
+    approximately."""
+    if def_factor > 1.0:
+        extra = rng.poisson((def_factor - 1.0) * lam, n)
+        return shared + extra
+    if def_factor < 1.0:
+        return rng.binomial(shared, max(0.0, min(1.0, def_factor)))
+    return shared
+
+
 def _independent_player_points(r, scoring, rng, n):
     """A player with no fixture-sharing opponent row in `rows` (shouldn't
     normally happen -- every fixture has two sides -- but keeps this
@@ -74,17 +96,25 @@ def simulate(rows, scoring, n=N_SIMS, seed=7):
     """Monte Carlo points for each player-fixture row, correlated within a
     fixture: each side gets one shared attacking multiplier this draw
     (GOAL_CORR_SHAPE), scaling every one of that team's players' goals and
-    assists together, and the opponent's own goals -- drawn the same way,
-    from the opponent's gf rating and their own multiplier -- is reused as
-    the SAME "goals conceded" value for every one of this team's players.
-    So two teammates' hauls move together, and a striker's blank lines up
-    with his own defence's clean sheet, instead of each player being an
-    independent coin flip. Appearance, bonus, saves, cards and defensive
-    contribution stay independent per player (not asked for, and the
-    correlation case for them is weaker). The per-player def_factor nudge
-    to clean-sheet odds (model.py's eff_ga) isn't applied here: there's one
-    shared conceded-goals outcome per team-fixture now, which doesn't have
-    room for a per-player adjustment without breaking the thing this is for.
+    assists together. The *conceded* side deliberately does NOT use that
+    multiplier: a plain shared `rng.poisson(gf, n)` already gives every
+    one of this team's players the same clean-sheet/conceded outcome (the
+    correlation here comes from reusing one literal value, not from a
+    multinomial split that needs extra variance to avoid being degenerate --
+    see _team_draws()'s comment for that other case). Mixing in the
+    multiplier here too would still correlate clean sheets across
+    teammates, but would also inflate P(conceded == 0) well above
+    exp(-ga) -- a Poisson-Gamma mixture concentrates more mass at 0 than a
+    plain Poisson with the same mean (checked: ~4-6 points higher at
+    GOAL_CORR_SHAPE=4 for a typical 1-2 goal mean) -- breaking the match to
+    model.py's p_cs for every player, not just ones with def_factor != 1.
+    def_factor is then applied per player on top of the shared value via
+    _personal_conceded(), so the per-player nudge model.py's eff_ga makes
+    survives into the sim exactly, not just on average.
+
+    Appearance, bonus, saves, cards and defensive contribution stay
+    independent per player (not asked for, and the correlation case for
+    them is weaker).
     """
     rng = np.random.default_rng(seed)
     out = {pid: np.zeros(n) for pid in rows["player"].unique()}
@@ -98,15 +128,20 @@ def simulate(rows, scoring, n=N_SIMS, seed=7):
 
         (_, rows_a), (_, rows_b) = sides
         mult_a, mult_b = _team_mult(rng, n), _team_mult(rng, n)
-        conceded_a = rng.poisson(rows_a["gf"].iloc[0] * mult_a, n)  # = team A's goals, reused as B's "conceded"
-        conceded_b = rng.poisson(rows_b["gf"].iloc[0] * mult_b, n)
+        lam_a, lam_b = rows_a["gf"].iloc[0], rows_b["gf"].iloc[0]
+        conceded_a = rng.poisson(lam_a, n)  # = team A's goals, reused as B's "conceded"
+        conceded_b = rng.poisson(lam_b, n)
 
-        for team_rows, mult, conceded in ((rows_a, mult_a, conceded_b), (rows_b, mult_b, conceded_a)):
+        for team_rows, mult, conceded_shared, lam_shared in (
+            (rows_a, mult_a, conceded_b, lam_b),
+            (rows_b, mult_b, conceded_a, lam_a),
+        ):
             app, full, goals, assists = _team_draws(team_rows, mult, rng, n)
             for r in team_rows.itertuples():
                 if r.p_app <= 0:
                     continue
                 a, f = app[r.player], full[r.player]
+                conceded = _personal_conceded(rng, conceded_shared, lam_shared, r.def_factor, n)
                 pts = a * scoring["short_play"] + f * (scoring["long_play"] - scoring["short_play"])
                 pts += goals[r.player] * a * scoring["goals"][r.pos]
                 pts += assists[r.player] * a * scoring["assist"]
