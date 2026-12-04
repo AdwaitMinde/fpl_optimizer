@@ -18,6 +18,7 @@ class Overrides:
     availability: dict = field(default_factory=dict)   # player id -> {gw or "next": chance 0-100}
     start_prob: dict = field(default_factory=dict)      # player id -> probability 0-1
     penalties: dict = field(default_factory=dict)       # team id -> ordered list of player ids
+    pen_since: dict = field(default_factory=dict)       # player id -> GW they became first choice (if given)
     ban: tuple = ()
     lock: tuple = ()
     applied: list = field(default_factory=list)         # human-readable lines for the report
@@ -58,12 +59,28 @@ def load(season, path=None, enabled=True):
         applied.append(f"{name(pid)}: start probability override {float(val):.0%}")
 
     penalties = {}
+    pen_since = {}
     for team, takers in (raw.get("penalties") or {}).items():
         tid = _resolve_team(season, team)
-        ids = list(resolve_players(season, takers))
+        # each taker is either a bare name/id, or a {name: since_gw} mapping
+        # ("Barnes" is first choice all season; {"Barnes": 10} means since GW10)
+        names, since_by_name = [], {}
+        for item in takers:
+            if isinstance(item, dict):
+                (nm, since), = item.items()
+                names.append(nm)
+                since_by_name[nm] = int(since)
+            else:
+                names.append(item)
+        ids = list(resolve_players(season, names))
         penalties[tid] = ids
+        for nm, pid in zip(names, ids):
+            if nm in since_by_name:
+                pen_since[pid] = since_by_name[nm]
         label = season.team_names.get(tid, str(team))
-        applied.append(f"{label} penalties: " + " > ".join(name(p) for p in ids))
+        desc = [name(pid) + (f" (since GW{since_by_name[nm]})" if nm in since_by_name else "")
+                for nm, pid in zip(names, ids)]
+        applied.append(f"{label} penalties: " + " > ".join(desc))
 
     ban = resolve_players(season, raw.get("ban") or [])
     lock = resolve_players(season, raw.get("lock") or [])
@@ -72,4 +89,4 @@ def load(season, path=None, enabled=True):
     if lock:
         applied.append("Locked: " + ", ".join(name(p) for p in lock))
 
-    return Overrides(availability, start_prob, penalties, ban, lock, applied)
+    return Overrides(availability, start_prob, penalties, pen_since, ban, lock, applied)

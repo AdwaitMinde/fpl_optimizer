@@ -25,9 +25,13 @@ start_prob:
   # Trafford: 0.95
 
 # Ordered penalty-taker list per team (FPL short name, e.g. "ARS"), first
-# choice first. Feeds the penalty-points estimate in model.py.
+# choice first. Feeds the penalty-points estimate in model.py. The first
+# name can optionally be a {name: since_gw} mapping instead of a bare name,
+# if they only became first choice partway through the season -- this
+# limits how much of their own scoring history gets treated as "already
+# penalties" when avoiding double counting (default: the whole season).
 penalties:
-  # NEW: [Barnes, Isak]
+  # NEW: [{Barnes: 10}, Isak]
 
 # Same as the --ban / --lock CLI flags, so you don't have to retype them
 # every run. Merged with whatever --ban/--lock you pass on the command line.

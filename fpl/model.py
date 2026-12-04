@@ -296,23 +296,54 @@ def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrid
             # Historical xg90 already has whatever penalties a player has
             # scored baked in, with no way to split them back out (the FPL
             # API has no penalties-scored field -- see PENS_PER_MATCH's
-            # comment in config.py). Back out a flat, season-average
-            # estimate of that here so the explicit per-fixture penalty
-            # component added below isn't double-counted on top of it. This
-            # is necessarily approximate: for a brand-new taker with no real
-            # penalty history yet, there's nothing to back out, so this
-            # slightly under-corrects them (a smaller problem than the
-            # double-count it's guarding against); for an established taker
-            # it roughly nets out over a neutral fixture.
+            # comment in config.py). Back out an estimate of that here so
+            # the explicit per-fixture penalty component added below isn't
+            # double-counted on top of it.
+            #
+            # Only the first-choice taker gets this: backups cascade some
+            # forward xP (model's own project, not history) but aren't
+            # assumed to have a real penalty-scoring history to correct for.
+            #
+            # `since` (overrides.pen_since, optional) limits the correction
+            # to the portion of their history where they were actually the
+            # established taker, sized by weighted evidence (the same
+            # half-life player_params() already uses) rather than a flat
+            # whole-season assumption -- a taker named with `since` close to
+            # upto_gw has very little real overlap to back out, so this
+            # naturally shrinks toward ~0 for a brand-new taker without
+            # needing a separate "new vs established" signal.
+            #
+            # The result (est_per_match) is a goals-per-MATCH-PLAYED figure;
+            # xg90 is goals-per-90-MINUTES-PLAYED, so it's divided by the
+            # player's own on-pitch fraction before subtracting -- without
+            # that conversion the two quantities are in different units.
             season_frac = ((params["p_start"] * params["mins_start"] + params["p_sub"] * params["mins_sub"]) / 90)
+            h = season.history
             for order in overrides.penalties.values():
                 order = [p for p in order if p in params.index]
                 if not order:
                     continue
-                for pid, share in _taker_shares(season_frac.reindex(order).to_dict(), order).items():
-                    if share > 0:
-                        est = PEN_HISTORY_DISCOUNT * PENS_PER_MATCH * PEN_CONVERSION * share
-                        params.at[pid, "xg90"] = max(0.0, params.at[pid, "xg90"] - est)
+                pid = order[0]
+                on_pitch = season_frac.get(pid, 0.0)
+                if on_pitch <= 0:
+                    continue
+
+                since = overrides.pen_since.get(pid)
+                if since is None:
+                    frac = 1.0
+                elif len(h):
+                    h_p = h[(h["element"] == pid) & (h["round"] < upto_gw)]
+                    w = 0.5 ** ((upto_gw - 1 - h_p["round"]) / PLAYER_HALF_LIFE)
+                    w_total = w.sum()
+                    frac = (w[h_p["round"] >= since].sum() / w_total) if w_total > 0 else 0.0
+                else:
+                    frac = 0.0
+                if frac <= 0:
+                    continue
+
+                est_per_match = PEN_HISTORY_DISCOUNT * frac * PENS_PER_MATCH * PEN_CONVERSION
+                est_per90 = est_per_match / on_pitch
+                params.at[pid, "xg90"] = max(0.0, params.at[pid, "xg90"] - est_per90)
 
     fx = season.fixtures[season.fixtures["event"].isin(gws)]
     sides = pd.concat([
