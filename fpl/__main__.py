@@ -196,8 +196,9 @@ def cmd_backtest(args):
 
     if args.tune_oos:
         print()
-        log("Grid-searching PLAYER_HALF_LIFE/TEAM_FINISHING_WEIGHT on GW5-9, scoring held-out GW10-13...")
-        print(backtest.summarise_tuning(backtest.tune_out_of_sample(season)))
+        log(f"Grid-searching PLAYER_HALF_LIFE/TEAM_FINISHING_WEIGHT on GW5-9 (by {args.tune_oos_by}), "
+            f"scoring held-out GW10-13...")
+        print(backtest.summarise_tuning(backtest.tune_out_of_sample(season, select_by=args.tune_oos_by)))
 
     team_id = args.team_id or os.environ.get("FPL_TEAM_ID")
     if team_id:
@@ -266,6 +267,8 @@ def main(argv=None):
     b.add_argument("--team-id", type=int, help="add a decision log: your actual captain/points vs the model's")
     b.add_argument("--tune-oos", action="store_true",
                    help="also show a genuinely out-of-sample check: tune on GW5-9, score held-out GW10-13")
+    b.add_argument("--tune-oos-by", choices=["mae", "top30"], default="mae",
+                   help="grid-search criterion for --tune-oos (default: mae)")
     b.set_defaults(func=cmd_backtest)
 
     f = sub.add_parser("fetch", help="download data only")

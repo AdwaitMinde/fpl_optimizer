@@ -154,31 +154,44 @@ def summarise_decisions(df):
 
 def tune_out_of_sample(season, tune_start=5, tune_end=9, score_start=10, score_end=13,
                         half_life_grid=(2.0, 3.0, 4.0, 5.0, 6.0),
-                        finishing_weight_grid=(0.1, 0.2, 0.3, 0.4, 0.5)):
+                        finishing_weight_grid=(0.1, 0.2, 0.3, 0.4, 0.5),
+                        select_by="mae"):
     """Genuinely out-of-sample, unlike the default backtest table above --
     per TUNING_WINDOW's warning, that one partly scores the same window
     PLAYER_HALF_LIFE was hand-tuned on. Grid-searches PLAYER_HALF_LIFE and
-    TEAM_FINISHING_WEIGHT on [tune_start, tune_end] only (by mean MAE),
-    then scores the winning combo on [score_start, score_end] -- a window
-    the tuning step never saw -- next to the hardcoded module defaults
-    scored on that same held-out window, for a fair comparison."""
+    TEAM_FINISHING_WEIGHT on [tune_start, tune_end] only, then scores the
+    winning combo on [score_start, score_end] -- a window the tuning step
+    never saw -- next to the hardcoded module defaults scored on that same
+    held-out window.
+
+    select_by picks the grid-search criterion on the tuning window: "mae"
+    (default, minimise mean MAE) or "top30" (maximise mean actual points of
+    the model's top-30 picks -- a ranking-flavoured criterion that can
+    disagree with MAE about which combo is "best")."""
+    if select_by not in ("mae", "top30"):
+        raise ValueError(f"select_by must be 'mae' or 'top30', got {select_by!r}")
+
     best = None
     grid = []
     for hl in half_life_grid:
         for fw in finishing_weight_grid:
             df = run(season, tune_start, tune_end, half_life=hl, finishing_weight=fw, warn=False)
             mae = df["mae_model"].mean() if len(df) else float("inf")
-            grid.append({"half_life": hl, "finishing_weight": fw, "tune_mae": mae})
-            if best is None or mae < best[0]:
-                best = (mae, hl, fw)
-    tune_mae, best_hl, best_fw = best
+            top30 = df["top30_actual_model"].mean() if len(df) else float("-inf")
+            grid.append({"half_life": hl, "finishing_weight": fw, "tune_mae": mae, "tune_top30": top30})
+            score = mae if select_by == "mae" else -top30  # always minimise internally
+            if best is None or score < best[0]:
+                best = (score, hl, fw, mae, top30)
+    _, best_hl, best_fw, tune_mae, tune_top30 = best
 
     return {
         "tune_window": (tune_start, tune_end),
         "score_window": (score_start, score_end),
+        "select_by": select_by,
         "best_half_life": best_hl,
         "best_finishing_weight": best_fw,
         "tune_mae": tune_mae,
+        "tune_top30": tune_top30,
         "held_out_tuned": run(season, score_start, score_end, half_life=best_hl, finishing_weight=best_fw, warn=False),
         "held_out_default": run(season, score_start, score_end, warn=False),
         "grid": pd.DataFrame(grid),
@@ -189,19 +202,32 @@ def summarise_tuning(result):
     hl, fw = result["best_half_life"], result["best_finishing_weight"]
     t0, t1 = result["tune_window"]
     s0, s1 = result["score_window"]
+    select_by = result.get("select_by", "mae")
     tuned, default = result["held_out_tuned"], result["held_out_default"]
     lines = [
-        f"Out-of-sample tuning: PLAYER_HALF_LIFE and TEAM_FINISHING_WEIGHT grid-searched on GW{t0}-{t1} only",
-        f"  best: half_life={hl}, finishing_weight={fw} (tune-window MAE {result['tune_mae']:.3f})",
-        f"Scored on held-out GW{s0}-{s1} (never seen during tuning):",
+        f"Out-of-sample tuning: PLAYER_HALF_LIFE and TEAM_FINISHING_WEIGHT grid-searched on GW{t0}-{t1} only, "
+        f"selecting by {select_by}",
+        f"  best: half_life={hl}, finishing_weight={fw} "
+        f"(tune-window MAE {result['tune_mae']:.3f}, top30 {result['tune_top30']:.2f})",
+        f"Scored on held-out GW{s0}-{s1}:",
     ]
-    if len(tuned):
-        lines.append(f"  MAE with the GW{t0}-{t1}-tuned params:  {tuned['mae_model'].mean():.3f}")
-    else:
-        lines.append("  (no finished GWs in the score window to check the tuned params against)")
-    if len(default):
-        lines.append(f"  MAE with the hardcoded module defaults: {default['mae_model'].mean():.3f} "
-                      f"(PLAYER_HALF_LIFE={PLAYER_HALF_LIFE}, TEAM_FINISHING_WEIGHT={TEAM_FINISHING_WEIGHT})")
+
+    tw0, tw1 = TUNING_WINDOW
+    if s0 <= tw1 and s1 >= tw0:
+        lines.append(f"  note: GW{s0}-{s1} overlaps GW{tw0}-{tw1}, the window the hardcoded module defaults "
+                     f"(PLAYER_HALF_LIFE={PLAYER_HALF_LIFE}) were themselves originally tuned on -- this window "
+                     f"is genuinely out-of-sample for the GW{t0}-{t1}-tuned params below, but NOT for the "
+                     f"defaults, which have already seen it. The comparison favours the defaults.")
+
+    def row(label, df, extra=""):
+        if not len(df):
+            return f"  {label}: (no finished GWs in the score window)"
+        return (f"  {label:<16} MAE {df['mae_model'].mean():.3f}  top30 {df['top30_actual_model'].mean():.2f}"
+                f"  |  form MAE {df['mae_form'].mean():.3f}  top30 {df['top30_actual_form'].mean():.2f}{extra}")
+
+    lines.append(row(f"GW{t0}-{t1}-tuned", tuned))
+    lines.append(row("module defaults", default,
+                      f"  (PLAYER_HALF_LIFE={PLAYER_HALF_LIFE}, TEAM_FINISHING_WEIGHT={TEAM_FINISHING_WEIGHT})"))
     return "\n".join(lines)
 
 
