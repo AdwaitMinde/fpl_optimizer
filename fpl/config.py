@@ -64,14 +64,18 @@ PENS_PER_MATCH = 0.135
 PEN_CONVERSION = 0.78
 # How much of the forward penalty estimate to assume is *already* baked into
 # a named taker's historical xg90, and so should be backed out of it before
-# adding the explicit penalty component (see model.py project()). There's no
-# data to size this precisely (no penalties-scored field at all), and the
-# two failure modes aren't symmetric: a too-small discount double-counts a
-# long-established taker a bit, a too-large one guts the entire point of
-# naming a brand-new taker (who has ~0 penalties in their history to back
-# out). Biased low on purpose, since overrides.penalties exists mainly for
-# the brand-new-taker case.
-PEN_HISTORY_DISCOUNT = 0.25
+# adding the explicit penalty component (see model.py project()). Used to be
+# biased low (0.25) as a blunt hedge against guessing wrong on a brand-new
+# taker with ~0 real penalty history to back out -- but `overrides.pen_since`
+# now handles that directly (it scales the correction by how much of the
+# player's own weighted history actually falls after `since`, so a
+# just-named taker gets correspondingly little backed out on its own). With
+# that in place, 1.0 -- backing out the full forward estimate -- is the
+# right default for an *established* taker (since=None): it nets close to
+# zero against the forward estimate for a typical high-minutes player on a
+# roughly neutral fixture, rather than leaving a deliberate, undiscounted
+# double-count sitting there on purpose.
+PEN_HISTORY_DISCOUNT = 1.0
 
 # Fallbacks only. The real values are read from bootstrap-static game_config
 # whenever the API provides them.

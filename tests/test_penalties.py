@@ -25,7 +25,12 @@ def test_no_penalties_override_is_a_noop(world):
     assert (rows["e_pen_goals"] == 0).all()
 
 
-def test_first_choice_taker_gains_xp_roughly_per_the_raw_formula(world, tmp_path):
+def test_brand_new_taker_gains_xp_roughly_per_the_raw_formula(world, tmp_path):
+    """A taker named with `since` right before upto_gw has ~0 real history
+    to back out (frac is small), regardless of PEN_HISTORY_DISCOUNT -- so
+    the net uplift should still land under the raw formula, not at 0 and
+    not at the full amount either. (An *established* taker, since=None, is
+    a different case now -- see test_established_taker_nets_out_near_zero.)"""
     season, _, proj = world
     gw = season.next_gw
     p = season.players
@@ -39,7 +44,7 @@ def test_first_choice_taker_gains_xp_roughly_per_the_raw_formula(world, tmp_path
     team_id = int(p.at[pid, "team"])
     team_short = season.team_names[team_id]
 
-    path = _override_path(tmp_path, team_short, [name])
+    path = _override_path_since(tmp_path, team_short, name, gw - 1)
     ov = ov_mod.load(season, path)
     after = project(season, [gw], overrides=ov)
 
@@ -51,11 +56,35 @@ def test_first_choice_taker_gains_xp_roughly_per_the_raw_formula(world, tmp_path
 
     delta = after_xp - before_xp
     assert row.e_pen_goals > 0
-    # The double-counting guard (PEN_HISTORY_DISCOUNT) deliberately backs
-    # out only part of the raw estimate -- see its comment in config.py --
-    # so the net uplift lands somewhere under the raw formula, not at 0 and
-    # not at the full amount either.
     assert 0 < delta < raw
+
+
+def test_established_taker_nets_out_near_zero(world, tmp_path):
+    """With PEN_HISTORY_DISCOUNT=1.0 and since=None (frac=1.0), an
+    established taker's forward penalty estimate and the backed-out
+    historical estimate should roughly cancel on a close-to-neutral
+    fixture: net change in (e_goals + e_pen_goals) is PENS_PER_MATCH *
+    PEN_CONVERSION * att_mult * (on_pitch_fraction - 1), which is small for
+    a high-minutes player since on_pitch_fraction is then close to 1."""
+    season, _, proj = world
+    gw = season.next_gw
+    p = season.players
+
+    # high p_start -> on_pitch fraction close to 1 -> small residual
+    cand = proj.params[(proj.params["pos"] != 1) & (proj.params["xg90"] > 0.1) & (proj.params["p_start"] > 0.85)]
+    assert len(cand)
+    pid = cand.index[0]
+    name = p.at[pid, "web_name"]
+    team_id = int(p.at[pid, "team"])
+    team_short = season.team_names[team_id]
+
+    ov = ov_mod.load(season, _override_path(tmp_path, team_short, [name]))
+    after = project(season, [gw], overrides=ov)
+    row = after.rows[(after.rows["player"] == pid) & (after.rows["gw"] == gw)].iloc[0]
+    before_row = proj.rows[(proj.rows["player"] == pid) & (proj.rows["gw"] == gw)].iloc[0]
+
+    net = (row.e_goals + row.e_pen_goals) - before_row.e_goals
+    assert abs(net) < 0.02
 
 
 def test_penalty_share_cascades_to_second_choice_taker(world, tmp_path):
