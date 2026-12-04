@@ -10,7 +10,7 @@ import sys
 import pandas as pd
 
 from .config import POS_NAME
-from .model import TUNING_WINDOW, project
+from .model import PLAYER_HALF_LIFE, TEAM_FINISHING_WEIGHT, TUNING_WINDOW, project
 
 
 def log(msg):
@@ -30,7 +30,8 @@ def _warn_if_overlaps_tuning(start_gw, end_gw):
             f"--holdout-from {t1 + 1} for a clean out-of-sample score.")
 
 
-def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None):
+def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None, half_life=None, finishing_weight=None,
+        warn=True):
     h = season.history
     finished = sorted(season.fixtures.loc[season.fixtures["finished"], "event"].dropna().unique().astype(int))
     if not finished:
@@ -39,7 +40,8 @@ def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None):
     if holdout_from is not None:
         start_gw = max(start_gw, holdout_from)
     end_gw = end_gw or finished[-1]
-    _warn_if_overlaps_tuning(start_gw, end_gw)
+    if warn:
+        _warn_if_overlaps_tuning(start_gw, end_gw)
 
     rows, pos_rows = [], []
     pos_of = season.players["element_type"]
@@ -47,7 +49,8 @@ def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None):
         actual = h[h["round"] == gw].groupby("element")["total_points"].sum()
         if actual.empty:
             continue
-        proj = project(season, [gw], upto_gw=gw, use_status=False).xp[gw]
+        proj = project(season, [gw], upto_gw=gw, use_status=False,
+                       half_life=half_life, finishing_weight=finishing_weight).xp[gw]
         form = _form(h, gw).reindex(actual.index).fillna(0)
         model = proj.reindex(actual.index).fillna(0)
 
@@ -146,6 +149,59 @@ def summarise_decisions(df):
         lines.append(f"Had you captained the model's pick on the {len(swing_disagreed)} GW(s) it disagreed with: "
                       f"{swing_all.sum():+.0f} pts total, {swing_disagreed.mean():+.1f}/GW on average "
                       f"over just those GWs")
+    return "\n".join(lines)
+
+
+def tune_out_of_sample(season, tune_start=5, tune_end=9, score_start=10, score_end=13,
+                        half_life_grid=(2.0, 3.0, 4.0, 5.0, 6.0),
+                        finishing_weight_grid=(0.1, 0.2, 0.3, 0.4, 0.5)):
+    """Genuinely out-of-sample, unlike the default backtest table above --
+    per TUNING_WINDOW's warning, that one partly scores the same window
+    PLAYER_HALF_LIFE was hand-tuned on. Grid-searches PLAYER_HALF_LIFE and
+    TEAM_FINISHING_WEIGHT on [tune_start, tune_end] only (by mean MAE),
+    then scores the winning combo on [score_start, score_end] -- a window
+    the tuning step never saw -- next to the hardcoded module defaults
+    scored on that same held-out window, for a fair comparison."""
+    best = None
+    grid = []
+    for hl in half_life_grid:
+        for fw in finishing_weight_grid:
+            df = run(season, tune_start, tune_end, half_life=hl, finishing_weight=fw, warn=False)
+            mae = df["mae_model"].mean() if len(df) else float("inf")
+            grid.append({"half_life": hl, "finishing_weight": fw, "tune_mae": mae})
+            if best is None or mae < best[0]:
+                best = (mae, hl, fw)
+    tune_mae, best_hl, best_fw = best
+
+    return {
+        "tune_window": (tune_start, tune_end),
+        "score_window": (score_start, score_end),
+        "best_half_life": best_hl,
+        "best_finishing_weight": best_fw,
+        "tune_mae": tune_mae,
+        "held_out_tuned": run(season, score_start, score_end, half_life=best_hl, finishing_weight=best_fw, warn=False),
+        "held_out_default": run(season, score_start, score_end, warn=False),
+        "grid": pd.DataFrame(grid),
+    }
+
+
+def summarise_tuning(result):
+    hl, fw = result["best_half_life"], result["best_finishing_weight"]
+    t0, t1 = result["tune_window"]
+    s0, s1 = result["score_window"]
+    tuned, default = result["held_out_tuned"], result["held_out_default"]
+    lines = [
+        f"Out-of-sample tuning: PLAYER_HALF_LIFE and TEAM_FINISHING_WEIGHT grid-searched on GW{t0}-{t1} only",
+        f"  best: half_life={hl}, finishing_weight={fw} (tune-window MAE {result['tune_mae']:.3f})",
+        f"Scored on held-out GW{s0}-{s1} (never seen during tuning):",
+    ]
+    if len(tuned):
+        lines.append(f"  MAE with the GW{t0}-{t1}-tuned params:  {tuned['mae_model'].mean():.3f}")
+    else:
+        lines.append("  (no finished GWs in the score window to check the tuned params against)")
+    if len(default):
+        lines.append(f"  MAE with the hardcoded module defaults: {default['mae_model'].mean():.3f} "
+                      f"(PLAYER_HALF_LIFE={PLAYER_HALF_LIFE}, TEAM_FINISHING_WEIGHT={TEAM_FINISHING_WEIGHT})")
     return "\n".join(lines)
 
 

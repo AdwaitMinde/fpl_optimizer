@@ -42,8 +42,9 @@ class TeamStrength:
         return self.mu * self.att.get(team, 1.0) * self.dfn.get(opp, 1.0) * venue
 
 
-def team_strength(season, upto_gw, half_life=None, prior_games=3.0):
+def team_strength(season, upto_gw, half_life=None, prior_games=3.0, finishing_weight=None):
     half_life = half_life or TEAM_HALF_LIFE
+    finishing_weight = TEAM_FINISHING_WEIGHT if finishing_weight is None else finishing_weight
     fx = season.fixtures
     played = fx[fx["finished"] & (fx["event"] < upto_gw)]
     teams = sorted(set(fx["team_h"]) | set(fx["team_a"]))
@@ -59,7 +60,7 @@ def team_strength(season, upto_gw, half_life=None, prior_games=3.0):
         w = 0.5 ** ((upto_gw - 1 - f.event) / half_life)
         for att, dfn, goals, home in ((f.team_h, f.team_a, f.team_h_score, 1), (f.team_a, f.team_h, f.team_a_score, 0)):
             xg = team_xg.get((f.id, att), np.nan)
-            g = goals if np.isnan(xg) else (1 - TEAM_FINISHING_WEIGHT) * xg + TEAM_FINISHING_WEIGHT * goals
+            g = goals if np.isnan(xg) else (1 - finishing_weight) * xg + finishing_weight * goals
             rows.append((att, dfn, float(g), w, home))
 
     if not rows:
@@ -279,11 +280,12 @@ class Projection:
     params: pd.DataFrame
 
 
-def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrides=None, suspension_risk=False):
+def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrides=None, suspension_risk=False,
+            half_life=None, finishing_weight=None):
     gws = list(gws)
     upto_gw = upto_gw or gws[0]
-    strength = team_strength(season, upto_gw)
-    params = player_params(season, upto_gw)
+    strength = team_strength(season, upto_gw, finishing_weight=finishing_weight)
+    params = player_params(season, upto_gw, half_life=half_life)
     sc = season.scoring
     players = season.players
 
