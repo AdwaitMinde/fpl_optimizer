@@ -5,12 +5,17 @@ structured place to write down what you already know, so it feeds the model
 instead of only living in your head. `--no-overrides` ignores the file
 entirely; a missing file is also a no-op, not an error.
 """
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
 from .names import resolve_players
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
 
 
 @dataclass
@@ -34,7 +39,11 @@ def _resolve_team(season, name):
 
 def load(season, path=None, enabled=True):
     path = Path(path) if path else None
-    if not enabled or path is None or not path.exists():
+    if not enabled:
+        return Overrides()
+    if path is None or not path.exists():
+        if path is not None:
+            log(f"overrides: no overrides.yaml found at {path}")
         return Overrides()
 
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -88,5 +97,7 @@ def load(season, path=None, enabled=True):
         applied.append("Banned: " + ", ".join(name(p) for p in ban))
     if lock:
         applied.append("Locked: " + ", ".join(name(p) for p in lock))
+
+    log(f"overrides: {len(applied)} entries applied from {path}")
 
     return Overrides(availability, start_prob, penalties, pen_since, ban, lock, applied)
