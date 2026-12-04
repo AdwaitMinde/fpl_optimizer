@@ -137,8 +137,8 @@ def blank_together(sims, season, captain, squad):
 def captain_table(proj, season, gw, candidates, squad=None, top=8):
     squad = squad or []
     wanted = set(candidates) | set(squad)
-    teams = set(proj.rows.loc[(proj.rows["gw"] == gw) & proj.rows["player"].isin(wanted), "team"])
-    rows = proj.rows[(proj.rows["gw"] == gw) & proj.rows["team"].isin(teams)]
+    fixtures = set(proj.rows.loc[(proj.rows["gw"] == gw) & proj.rows["player"].isin(wanted), "fixture"])
+    rows = proj.rows[(proj.rows["gw"] == gw) & proj.rows["fixture"].isin(fixtures)]
     sims = simulate(rows, season.scoring)
     p = season.players
     data = []

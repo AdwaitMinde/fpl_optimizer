@@ -1,6 +1,7 @@
 import numpy as np
 
 from fpl.captain import blank_together, captain_table, simulate
+from fpl import captain as captain_mod
 
 
 def test_sim_clean_sheet_uses_eff_ga(world):
@@ -109,3 +110,46 @@ def test_blank_together_matches_direct_call(world):
     sims = simulate(rows[rows["fixture"] == fixture_a], season.scoring, n=40_000)
     out = blank_together(sims, season, a, [a, b])
     assert out == {b: float(((sims[a] <= 2) & (sims[b] <= 2)).mean())}
+
+
+def test_captain_table_passes_whole_fixtures_to_simulate(world, monkeypatch):
+    """Regression test: captain_table() used to select rows by the TEAM of
+    each wanted player, which only pulls in the opponent's rows too when the
+    opponent *also* happens to have a wanted player -- most fixtures ended
+    up with one side, silently falling back to independent draws. It must
+    select by fixture instead, so every fixture handed to simulate() has
+    both sides."""
+    season, state, proj = world
+    gw = season.next_gw
+    candidates = set(proj.xp[gw].nlargest(10).index)
+
+    captured = {}
+    real_simulate = captain_mod.simulate
+
+    def spy(rows, scoring, *a, **kw):
+        captured["rows"] = rows
+        return real_simulate(rows, scoring, *a, **kw)
+
+    monkeypatch.setattr(captain_mod, "simulate", spy)
+    captain_table(proj, season, gw, candidates, squad=state.squad)
+
+    assert "rows" in captured
+    sides_per_fixture = captured["rows"].groupby("fixture")["team"].nunique()
+    assert len(sides_per_fixture)
+    assert (sides_per_fixture == 2).all()
+
+
+def test_same_team_attackers_have_positive_blank_correlation(world):
+    season, _, proj = world
+    gw = season.next_gw
+    rows = proj.rows[proj.rows["gw"] == gw]
+    pair = _two_attackers_same_fixture(rows)
+    assert pair
+    a, b = pair
+    fixture_a = rows[rows["player"] == a]["fixture"].iloc[0]
+    sims = simulate(rows[rows["fixture"] == fixture_a], season.scoring, n=60_000)
+
+    blank_a = sims[a] <= 2
+    blank_b = sims[b] <= 2
+    corr = np.corrcoef(blank_a.astype(float), blank_b.astype(float))[0, 1]
+    assert corr > 0.05
