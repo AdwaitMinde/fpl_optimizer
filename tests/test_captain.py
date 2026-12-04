@@ -1,7 +1,9 @@
 import numpy as np
 
+from fpl import overrides as ov_mod
 from fpl.captain import blank_together, captain_table, simulate
 from fpl import captain as captain_mod
+from fpl.model import project
 
 
 def test_sim_clean_sheet_uses_eff_ga(world):
@@ -229,3 +231,32 @@ def test_sim_mean_goals_and_assists_match_e_goals_e_assists(world):
             assert abs(got_g - want_g) / want_g < 0.03, (r.player, got_g, want_g)
         if want_a > 0.02:
             assert abs(got_a - want_a) / want_a < 0.03, (r.player, got_a, want_a)
+
+
+def test_penalty_goals_feed_into_the_sim(world, tmp_path):
+    """e_pen_goals (model.py's penalty-goals component, from
+    overrides.penalties) wasn't read by captain.py at all -- a named taker's
+    sim should include it in their goals, same as e_goals."""
+    season, _, proj = world
+    gw = season.next_gw
+    p = season.players
+    cand = proj.params[(proj.params["pos"] != 1) & (proj.params["p_start"] > 0.4) & (proj.params["p_start"] < 0.95)]
+    assert len(cand)
+    pid = cand.index[0]
+    name = p.at[pid, "web_name"]
+    team_id = int(p.at[pid, "team"])
+    team_short = season.team_names[team_id]
+
+    path = tmp_path / "overrides.yaml"
+    path.write_text(f"penalties:\n  {team_short}: [{name}]\n", encoding="utf-8")
+    ov = ov_mod.load(season, path)
+    rows = project(season, [gw], overrides=ov).rows
+    rows = rows[rows["gw"] == gw]
+    r = rows[rows["player"] == pid].iloc[0]
+    assert r.e_pen_goals > 0, "expected a nonzero penalty estimate for the named taker"
+
+    fx_rows = rows[rows["fixture"] == r.fixture]
+    pos_goals = {p_: 1 for p_ in fx_rows["pos"].unique()}
+    got = _isolate_component(fx_rows, season, "goals", pos_goals)[pid]
+    want = r.e_goals + r.e_pen_goals
+    assert abs(got - want) / want < 0.03, (got, want)

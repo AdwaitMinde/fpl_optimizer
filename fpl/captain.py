@@ -42,8 +42,13 @@ def _team_draws(team_rows, mult, rng, n):
         # simulate() multiplies by `a` once, same as the old independent
         # code did. Drawing from e_goals*mult directly (without dividing by
         # p_app first) double-counts appearance: the mean would come out at
-        # p_app * e_goals instead of e_goals.
-        goals[r.player] = rng.poisson(max(r.e_goals, 0.0) / r.p_app * mult, n)
+        # p_app * e_goals instead of e_goals. Penalty goals (model.py's
+        # e_pen_goals, 0 unless overrides.penalties names this player) are
+        # folded into the same draw -- a sum of independent Poissons is
+        # itself Poisson with the summed rate, so this is exactly the same
+        # distribution as drawing them separately and adding the results.
+        pen = max(getattr(r, "e_pen_goals", 0.0), 0.0)
+        goals[r.player] = rng.poisson((max(r.e_goals, 0.0) + pen) / r.p_app * mult, n)
         assists[r.player] = rng.poisson(max(r.e_assists, 0.0) / r.p_app * mult, n)
     return app, full, goals, assists
 
