@@ -36,13 +36,6 @@ MAX_PER_CLUB = 3
 MAX_FT = 5
 HIT_COST = 4
 
-# Penalty estimate used for overrides.penalties (model.py). The FPL API has
-# no field for penalties awarded/scored per team -- only penalties_missed
-# and penalties_saved per player -- so there's no history to fit a
-# team-specific rate from. PENS_PER_MATCH is a flat league-wide prior
-# (roughly the recent-seasons EPL average); confirm/adjust it for this
-# season if it's drifted. PEN_CONVERSION is goals scored per penalty taken
-# (penalty conversion rate), also a league-wide figure.
 # Automatic-ban cut-offs: (gameweek cut-off, cumulative league yellow cards
 # that trigger a ban if reached by then). These shift occasionally -- this
 # season's figures haven't been independently confirmed, so check them
@@ -55,7 +48,19 @@ YELLOW_BAN_THRESHOLDS = [(19, 5), (32, 10)]
 # yellow this close to a threshold is a real possibility, not a certainty.
 SUSPENSION_RISK_CUT = 0.9
 
-PENS_PER_MATCH = 0.27
+# Penalty estimate used for overrides.penalties (model.py). The FPL API has
+# no field for penalties awarded/scored per team -- only penalties_missed
+# and penalties_saved per player -- so there's no history to fit a
+# team-specific rate from; PENS_PER_MATCH is a flat league-wide prior
+# instead. ~0.27 is the commonly-cited recent-seasons EPL figure, but that's
+# penalties awarded per FIXTURE (both teams combined), not per team --
+# model.py applies this per team (PENS_PER_MATCH * that team's own
+# att_mult), so using 0.27 directly here would imply ~0.54 penalties per
+# fixture once both teams' att_mult average out to ~1, roughly double the
+# real rate. Halved to get the per-team figure; confirm/adjust for this
+# season if either number has drifted. PEN_CONVERSION is goals scored per
+# penalty taken (penalty conversion rate), also a league-wide figure.
+PENS_PER_MATCH = 0.135
 PEN_CONVERSION = 0.78
 # How much of the forward penalty estimate to assume is *already* baked into
 # a named taker's historical xg90, and so should be backed out of it before
