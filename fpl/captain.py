@@ -1,25 +1,56 @@
+import sys
+
 import numpy as np
 import pandas as pd
 
 N_SIMS = 20_000
 
 # Shared per-team-fixture multiplier on top of each player's own Poisson
-# goal/assist rate: Gamma(shape=GOAL_CORR_SHAPE, scale=1/shape) has mean 1,
-# so marginal means are unchanged, but draws >1 ("the team's clicking
-# today") lift every one of that team's players together, and draws <1
-# pull them all down together -- a standard mixed-Poisson way to get
-# within-team correlation without touching the marginal rates. Lower shape
-# = more spread = more correlation. A plain shared Poisson *total* split
-# by multinomial share (the first thing tried here) turns out to give
-# teammates exactly zero correlation, not some-but-less: conditional on a
-# Poisson total, a multinomial split's parts are themselves independent
-# Poissons (the thinning theorem, in reverse) -- the within-total negative
-# correlation and the shared-total positive correlation cancel exactly.
+# goal/assist rate: Gamma(shape, 1/shape) has mean 1, so marginal means are
+# unchanged, but draws >1 ("the team's clicking today") lift every one of
+# that team's players together, and draws <1 pull them all down together --
+# a standard mixed-Poisson way to get within-team correlation without
+# touching the marginal rates. Lower shape = more spread = more
+# correlation. A plain shared Poisson *total* split by multinomial share
+# (the first thing tried here) turns out to give teammates exactly zero
+# correlation, not some-but-less: conditional on a Poisson total, a
+# multinomial split's parts are themselves independent Poissons (the
+# thinning theorem, in reverse) -- the within-total negative correlation
+# and the shared-total positive correlation cancel exactly.
+#
+# Default/fallback only -- fit_goal_corr_shape() below fits the real value
+# from this season's own results, and that's what captain_table() actually
+# uses.
 GOAL_CORR_SHAPE = 4.0
 
 
-def _team_mult(rng, n):
-    return rng.gamma(GOAL_CORR_SHAPE, 1.0 / GOAL_CORR_SHAPE, n)
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def fit_goal_corr_shape(season, default=GOAL_CORR_SHAPE, min_matches=20, clip=(1.5, 30.0)):
+    """Gamma shape for _team_mult(), fit from this season's actual team
+    goals-per-match over-dispersion instead of a fixed guess. A Poisson
+    mixed with a Gamma(shape, 1/shape) multiplier is a Negative Binomial
+    with Var = mean + mean^2/shape, so shape = mean^2 / (Var - mean) once
+    both are measured from real results (every finished fixture
+    contributes two data points, one per side). Falls back to `default`
+    with too few finished matches to measure reliably, or if goals aren't
+    actually over-dispersed relative to a plain Poisson (Var <= mean,
+    where the formula is undefined or negative)."""
+    fx = season.fixtures
+    finished = fx[fx["finished"] & fx["team_h_score"].notna() & fx["team_a_score"].notna()]
+    if len(finished) < min_matches:
+        return default
+    goals = pd.concat([finished["team_h_score"], finished["team_a_score"]]).astype(float)
+    mean, var = goals.mean(), goals.var()
+    if var <= mean:
+        return default
+    return float(np.clip(mean ** 2 / (var - mean), *clip))
+
+
+def _team_mult(rng, n, shape=GOAL_CORR_SHAPE):
+    return rng.gamma(shape, 1.0 / shape, n)
 
 
 def _team_draws(team_rows, mult, rng, n):
@@ -97,7 +128,7 @@ def _independent_player_points(r, scoring, rng, n):
     return pts
 
 
-def simulate(rows, scoring, n=N_SIMS, seed=7):
+def simulate(rows, scoring, n=N_SIMS, seed=7, goal_corr_shape=GOAL_CORR_SHAPE):
     """Monte Carlo points for each player-fixture row, correlated within a
     fixture: each side gets one shared attacking multiplier this draw
     (GOAL_CORR_SHAPE), scaling every one of that team's players' goals and
@@ -132,7 +163,7 @@ def simulate(rows, scoring, n=N_SIMS, seed=7):
             continue
 
         (_, rows_a), (_, rows_b) = sides
-        mult_a, mult_b = _team_mult(rng, n), _team_mult(rng, n)
+        mult_a, mult_b = _team_mult(rng, n, goal_corr_shape), _team_mult(rng, n, goal_corr_shape)
         lam_a, lam_b = rows_a["gf"].iloc[0], rows_b["gf"].iloc[0]
         conceded_a = rng.poisson(lam_a, n)  # = team A's goals, reused as B's "conceded"
         conceded_b = rng.poisson(lam_b, n)
@@ -184,7 +215,9 @@ def captain_table(proj, season, gw, candidates, squad=None, top=8):
     wanted = set(candidates) | set(squad)
     fixtures = set(proj.rows.loc[(proj.rows["gw"] == gw) & proj.rows["player"].isin(wanted), "fixture"])
     rows = proj.rows[(proj.rows["gw"] == gw) & proj.rows["fixture"].isin(fixtures)]
-    sims = simulate(rows, season.scoring)
+    shape = fit_goal_corr_shape(season)
+    log(f"captain sim: fitted GOAL_CORR_SHAPE={shape:.2f} from this season's team-goals over-dispersion")
+    sims = simulate(rows, season.scoring, goal_corr_shape=shape)
     p = season.players
     data = []
     for pid in wanted:

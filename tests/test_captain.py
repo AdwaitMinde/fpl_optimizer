@@ -1,7 +1,8 @@
 import numpy as np
+import pandas as pd
 
 from fpl import overrides as ov_mod
-from fpl.captain import blank_together, captain_table, simulate
+from fpl.captain import GOAL_CORR_SHAPE, blank_together, captain_table, fit_goal_corr_shape, simulate
 from fpl import captain as captain_mod
 from fpl.model import project
 
@@ -260,3 +261,62 @@ def test_penalty_goals_feed_into_the_sim(world, tmp_path):
     got = _isolate_component(fx_rows, season, "goals", pos_goals)[pid]
     want = r.e_goals + r.e_pen_goals
     assert abs(got - want) / want < 0.03, (got, want)
+
+
+def test_fit_goal_corr_shape_matches_hand_computed_overdispersion(world):
+    season, _, _ = world
+    fx = season.fixtures
+    finished = fx[fx["finished"] & fx["team_h_score"].notna() & fx["team_a_score"].notna()]
+    goals = pd.concat([finished["team_h_score"], finished["team_a_score"]]).astype(float)
+    mean, var = goals.mean(), goals.var()
+    assert var > mean, "fake fixture data should be over-dispersed relative to a plain Poisson"
+    expected = mean ** 2 / (var - mean)
+
+    got = fit_goal_corr_shape(season)
+    assert abs(got - expected) < 1e-6
+    assert got != GOAL_CORR_SHAPE  # a real fit, not silently falling back to the hardcoded default
+
+
+def test_fit_goal_corr_shape_falls_back_with_too_few_matches(world):
+    season, _, _ = world
+
+    class FewFixtures:
+        fixtures = season.fixtures.iloc[:5]
+
+    assert fit_goal_corr_shape(FewFixtures(), default=4.0, min_matches=20) == 4.0
+
+
+def test_fit_goal_corr_shape_falls_back_when_not_overdispersed(world):
+    season, _, _ = world
+    rng = np.random.default_rng(0)
+
+    class UnderDispersed:
+        n = 100
+        fixtures = pd.DataFrame({
+            "finished": True,
+            # identical scorelines every match => Var == 0 <= mean
+            "team_h_score": np.full(n, 1.0),
+            "team_a_score": np.full(n, 1.0),
+        })
+
+    assert fit_goal_corr_shape(UnderDispersed(), default=4.0, min_matches=20) == 4.0
+
+
+def test_captain_table_fits_and_logs_and_uses_the_shape(world, monkeypatch, capsys):
+    season, state, proj = world
+    gw = season.next_gw
+    candidates = set(proj.xp[gw].nlargest(10).index)
+
+    captured = {}
+    real_simulate = captain_mod.simulate
+
+    def spy(rows, scoring, *a, **kw):
+        captured["goal_corr_shape"] = kw.get("goal_corr_shape")
+        return real_simulate(rows, scoring, *a, **kw)
+
+    monkeypatch.setattr(captain_mod, "simulate", spy)
+    captain_table(proj, season, gw, candidates, squad=state.squad)
+
+    expected_shape = fit_goal_corr_shape(season)
+    assert captured["goal_corr_shape"] == expected_shape
+    assert f"GOAL_CORR_SHAPE={expected_shape:.2f}" in capsys.readouterr().err
