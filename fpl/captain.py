@@ -30,9 +30,13 @@ def log(msg):
     print(msg, file=sys.stderr, flush=True)
 
 
-def _finished_fixtures(season, min_matches):
+def _finished_mask(season):
     fx = season.fixtures
-    finished = fx[fx["finished"] & fx["team_h_score"].notna() & fx["team_a_score"].notna()]
+    return fx["finished"] & fx["team_h_score"].notna() & fx["team_a_score"].notna()
+
+
+def _finished_fixtures(season, min_matches):
+    finished = season.fixtures[_finished_mask(season)]
     return finished if len(finished) >= min_matches else None
 
 
@@ -78,8 +82,14 @@ def fit_goal_corr_shape(season, default=GOAL_CORR_SHAPE, min_matches=20, clip=(1
 
         shape = sum(lam^2) / sum((g - lam)^2 - lam)
 
-    Falls back to `default` with too few finished matches, or if the
-    residuals aren't actually over-dispersed (denominator <= 0)."""
+    Falls back to `default` only when there are too few finished matches to
+    measure reliably at all. With enough matches but no residual
+    over-dispersion (denominator <= 0 -- goals are at least as tight as a
+    plain Poisson predicts, i.e. no evidence of the shared-multiplier
+    effect this is trying to measure), returns clip's upper bound instead
+    of `default`: that's "as close to independent, no-correlation draws as
+    this parameterisation allows," the right answer for that case, not an
+    arbitrary unrelated constant."""
     finished = _finished_fixtures(season, min_matches)
     if finished is None:
         return default
@@ -97,7 +107,7 @@ def fit_goal_corr_shape(season, default=GOAL_CORR_SHAPE, min_matches=20, clip=(1
     g = np.asarray(g, dtype=float)
     denom = np.sum((g - lam) ** 2 - lam)
     if denom <= 0:
-        return default
+        return clip[1]
     return float(np.clip(np.sum(lam ** 2) / denom, *clip))
 
 
@@ -269,8 +279,9 @@ def captain_table(proj, season, gw, candidates, squad=None, top=8):
     rows = proj.rows[(proj.rows["gw"] == gw) & proj.rows["fixture"].isin(fixtures)]
     shape = fit_goal_corr_shape(season)
     old_shape = fit_shape_raw_variance(season)
+    n_finished = int(_finished_mask(season).sum())
     log(f"captain sim: fitted GOAL_CORR_SHAPE={shape:.2f} from residual over-dispersion "
-        f"(raw-variance method gave {old_shape:.2f})")
+        f"over {n_finished} finished fixtures (raw-variance method gave {old_shape:.2f})")
     sims = simulate(rows, season.scoring, goal_corr_shape=shape)
     p = season.players
     data = []

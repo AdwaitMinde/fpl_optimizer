@@ -315,13 +315,19 @@ def test_fit_goal_corr_shape_falls_back_with_too_few_matches(world):
     assert captain_mod.fit_shape_raw_variance(FewFixtures(), default=4.0, min_matches=20) == 4.0
 
 
-def test_fit_goal_corr_shape_falls_back_when_residuals_not_overdispersed(world):
+def test_fit_goal_corr_shape_uses_clip_ceiling_when_residuals_not_overdispersed(world):
     """A 2-team synthetic season where one side always wins by the same
     score: team_strength() fits that near-perfectly, so the residuals
     (g - lam) are tiny while lam itself is not, making the method-of-moments
     denominator negative -- the fallback case fit_shape_raw_variance's
     simpler (fixtures-only) fake can't exercise, since fit_goal_corr_shape
-    needs a real team_strength() fit, not just goals stats."""
+    needs a real team_strength() fit, not just goals stats.
+
+    There ARE enough matches here (40 >= min_matches), so this must NOT
+    fall back to `default` -- that's reserved for too-few-matches. With no
+    evidence of over-dispersion, the right answer is the clip's upper
+    bound (as close to no extra correlation as this parameterisation
+    allows), which is deliberately a different number from `default`."""
     import types
 
     n = 40
@@ -333,7 +339,9 @@ def test_fit_goal_corr_shape_falls_back_when_residuals_not_overdispersed(world):
         "finished": True,
     })
     synthetic = types.SimpleNamespace(fixtures=fixtures, history=pd.DataFrame())
-    assert fit_goal_corr_shape(synthetic, default=4.0, min_matches=20) == 4.0
+    got = fit_goal_corr_shape(synthetic, default=4.0, min_matches=20, clip=(1.5, 30.0))
+    assert got == 30.0
+    assert got != 4.0
 
 
 def test_captain_table_fits_and_logs_and_uses_the_shape(world, monkeypatch, capsys):
@@ -353,7 +361,9 @@ def test_captain_table_fits_and_logs_and_uses_the_shape(world, monkeypatch, caps
 
     expected_shape = fit_goal_corr_shape(season)
     expected_old_shape = captain_mod.fit_shape_raw_variance(season)
+    expected_n = int(captain_mod._finished_mask(season).sum())
     assert captured["goal_corr_shape"] == expected_shape
     err = capsys.readouterr().err
     assert f"GOAL_CORR_SHAPE={expected_shape:.2f}" in err
     assert f"{expected_old_shape:.2f}" in err
+    assert f"over {expected_n} finished fixtures" in err
