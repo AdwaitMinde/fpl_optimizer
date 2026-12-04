@@ -3,6 +3,8 @@ import sys
 import numpy as np
 import pandas as pd
 
+from .model import team_strength
+
 N_SIMS = 20_000
 
 # Shared per-team-fixture multiplier on top of each player's own Poisson
@@ -28,25 +30,75 @@ def log(msg):
     print(msg, file=sys.stderr, flush=True)
 
 
-def fit_goal_corr_shape(season, default=GOAL_CORR_SHAPE, min_matches=20, clip=(1.5, 30.0)):
-    """Gamma shape for _team_mult(), fit from this season's actual team
-    goals-per-match over-dispersion instead of a fixed guess. A Poisson
-    mixed with a Gamma(shape, 1/shape) multiplier is a Negative Binomial
-    with Var = mean + mean^2/shape, so shape = mean^2 / (Var - mean) once
-    both are measured from real results (every finished fixture
-    contributes two data points, one per side). Falls back to `default`
-    with too few finished matches to measure reliably, or if goals aren't
-    actually over-dispersed relative to a plain Poisson (Var <= mean,
-    where the formula is undefined or negative)."""
+def _finished_fixtures(season, min_matches):
     fx = season.fixtures
     finished = fx[fx["finished"] & fx["team_h_score"].notna() & fx["team_a_score"].notna()]
-    if len(finished) < min_matches:
+    return finished if len(finished) >= min_matches else None
+
+
+def fit_shape_raw_variance(season, default=GOAL_CORR_SHAPE, min_matches=20, clip=(1.5, 30.0)):
+    """Superseded by fit_goal_corr_shape() below -- kept only so
+    captain_table() can log it alongside the residual-based fit, for
+    visibility into how much the difference actually matters. Fits shape
+    from the RAW variance of team goals per match (every finished fixture
+    contributes two data points, one per side): a Poisson mixed with a
+    Gamma(shape, 1/shape) multiplier is a Negative Binomial with Var = mean
+    + mean^2/shape, so shape = mean^2 / (Var - mean). Problem: this measures
+    one overall mean/variance across every team, so it conflates genuine
+    game-to-game over-dispersion with the fact that different teams simply
+    score at different average rates -- a league with a few very strong and
+    very weak sides would look "over-dispersed" by this measure even with
+    zero actual match-to-match randomness beyond Poisson. Falls back to
+    `default` with too few finished matches, or if goals aren't actually
+    over-dispersed relative to a plain Poisson (Var <= mean)."""
+    finished = _finished_fixtures(season, min_matches)
+    if finished is None:
         return default
     goals = pd.concat([finished["team_h_score"], finished["team_a_score"]]).astype(float)
     mean, var = goals.mean(), goals.var()
     if var <= mean:
         return default
     return float(np.clip(mean ** 2 / (var - mean), *clip))
+
+
+def fit_goal_corr_shape(season, default=GOAL_CORR_SHAPE, min_matches=20, clip=(1.5, 30.0)):
+    """Gamma shape for _team_mult(), fit from RESIDUAL over-dispersion
+    instead of raw variance -- see fit_shape_raw_variance()'s docstring for
+    why raw variance conflates genuine game-to-game randomness with
+    between-team strength differences the sim already models through gf.
+
+    For each finished fixture, lam is the model's own pre-match expected
+    goals for that side: team_strength() as of that fixture's own GW
+    (upto_gw), the same walk-forward discipline used everywhere else in
+    this codebase -- not the final, end-of-season fit applied retroactively
+    to early-season games it couldn't have seen. For a Poisson(lam * mult)
+    with mult ~ Gamma(shape, 1/shape): Var(g | lam) = lam + lam^2/shape, so
+    E[(g - lam)^2 - lam] = lam^2/shape -- summed over every side of every
+    finished fixture (method of moments), giving:
+
+        shape = sum(lam^2) / sum((g - lam)^2 - lam)
+
+    Falls back to `default` with too few finished matches, or if the
+    residuals aren't actually over-dispersed (denominator <= 0)."""
+    finished = _finished_fixtures(season, min_matches)
+    if finished is None:
+        return default
+
+    lam, g = [], []
+    for gw, grp in finished.groupby("event"):
+        strength = team_strength(season, int(gw))
+        for f in grp.itertuples():
+            lam.append(strength.goals(f.team_h, f.team_a, True))
+            g.append(f.team_h_score)
+            lam.append(strength.goals(f.team_a, f.team_h, False))
+            g.append(f.team_a_score)
+
+    lam = np.asarray(lam, dtype=float)
+    g = np.asarray(g, dtype=float)
+    denom = np.sum((g - lam) ** 2 - lam)
+    if denom <= 0:
+        return default
+    return float(np.clip(np.sum(lam ** 2) / denom, *clip))
 
 
 def _team_mult(rng, n, shape=GOAL_CORR_SHAPE):
@@ -216,7 +268,9 @@ def captain_table(proj, season, gw, candidates, squad=None, top=8):
     fixtures = set(proj.rows.loc[(proj.rows["gw"] == gw) & proj.rows["player"].isin(wanted), "fixture"])
     rows = proj.rows[(proj.rows["gw"] == gw) & proj.rows["fixture"].isin(fixtures)]
     shape = fit_goal_corr_shape(season)
-    log(f"captain sim: fitted GOAL_CORR_SHAPE={shape:.2f} from this season's team-goals over-dispersion")
+    old_shape = fit_shape_raw_variance(season)
+    log(f"captain sim: fitted GOAL_CORR_SHAPE={shape:.2f} from residual over-dispersion "
+        f"(raw-variance method gave {old_shape:.2f})")
     sims = simulate(rows, season.scoring, goal_corr_shape=shape)
     p = season.players
     data = []

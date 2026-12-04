@@ -263,7 +263,8 @@ def test_penalty_goals_feed_into_the_sim(world, tmp_path):
     assert abs(got - want) / want < 0.03, (got, want)
 
 
-def test_fit_goal_corr_shape_matches_hand_computed_overdispersion(world):
+def test_fit_shape_raw_variance_matches_hand_computed_overdispersion(world):
+    """The superseded (but still logged, for comparison) raw-variance fit."""
     season, _, _ = world
     fx = season.fixtures
     finished = fx[fx["finished"] & fx["team_h_score"].notna() & fx["team_a_score"].notna()]
@@ -272,9 +273,36 @@ def test_fit_goal_corr_shape_matches_hand_computed_overdispersion(world):
     assert var > mean, "fake fixture data should be over-dispersed relative to a plain Poisson"
     expected = mean ** 2 / (var - mean)
 
-    got = fit_goal_corr_shape(season)
+    got = captain_mod.fit_shape_raw_variance(season)
     assert abs(got - expected) < 1e-6
     assert got != GOAL_CORR_SHAPE  # a real fit, not silently falling back to the hardcoded default
+
+
+def test_fit_goal_corr_shape_matches_hand_computed_residual_overdispersion(world):
+    """fit_goal_corr_shape() should differ from the raw-variance method (it's
+    fitting a different, narrower quantity -- genuine over-dispersion net of
+    each fixture's own model-predicted lam, not overall goals variance which
+    also reflects between-team strength gaps) and should match an
+    independently hand-computed version of its own formula."""
+    season, _, proj = world
+    fx = season.fixtures
+    finished = fx[fx["finished"] & fx["team_h_score"].notna() & fx["team_a_score"].notna()]
+    assert len(finished) >= 20
+
+    lam, g = [], []
+    for gw, grp in finished.groupby("event"):
+        strength = captain_mod.team_strength(season, int(gw))
+        for f in grp.itertuples():
+            lam += [strength.goals(f.team_h, f.team_a, True), strength.goals(f.team_a, f.team_h, False)]
+            g += [f.team_h_score, f.team_a_score]
+    lam, g = np.asarray(lam, dtype=float), np.asarray(g, dtype=float)
+    denom = np.sum((g - lam) ** 2 - lam)
+    assert denom > 0, "fake fixture data should be residually over-dispersed"
+    expected = float(np.clip(np.sum(lam ** 2) / denom, 1.5, 30.0))
+
+    got = fit_goal_corr_shape(season)
+    assert abs(got - expected) < 1e-6
+    assert got != captain_mod.fit_shape_raw_variance(season)  # genuinely a different number, not a coincidence
 
 
 def test_fit_goal_corr_shape_falls_back_with_too_few_matches(world):
@@ -284,22 +312,28 @@ def test_fit_goal_corr_shape_falls_back_with_too_few_matches(world):
         fixtures = season.fixtures.iloc[:5]
 
     assert fit_goal_corr_shape(FewFixtures(), default=4.0, min_matches=20) == 4.0
+    assert captain_mod.fit_shape_raw_variance(FewFixtures(), default=4.0, min_matches=20) == 4.0
 
 
-def test_fit_goal_corr_shape_falls_back_when_not_overdispersed(world):
-    season, _, _ = world
-    rng = np.random.default_rng(0)
+def test_fit_goal_corr_shape_falls_back_when_residuals_not_overdispersed(world):
+    """A 2-team synthetic season where one side always wins by the same
+    score: team_strength() fits that near-perfectly, so the residuals
+    (g - lam) are tiny while lam itself is not, making the method-of-moments
+    denominator negative -- the fallback case fit_shape_raw_variance's
+    simpler (fixtures-only) fake can't exercise, since fit_goal_corr_shape
+    needs a real team_strength() fit, not just goals stats."""
+    import types
 
-    class UnderDispersed:
-        n = 100
-        fixtures = pd.DataFrame({
-            "finished": True,
-            # identical scorelines every match => Var == 0 <= mean
-            "team_h_score": np.full(n, 1.0),
-            "team_a_score": np.full(n, 1.0),
-        })
-
-    assert fit_goal_corr_shape(UnderDispersed(), default=4.0, min_matches=20) == 4.0
+    n = 40
+    fixtures = pd.DataFrame({
+        "id": range(1, n + 1),
+        "event": [(i % 13) + 1 for i in range(n)],
+        "team_h": 1, "team_a": 2,
+        "team_h_score": 2.0, "team_a_score": 0.0,
+        "finished": True,
+    })
+    synthetic = types.SimpleNamespace(fixtures=fixtures, history=pd.DataFrame())
+    assert fit_goal_corr_shape(synthetic, default=4.0, min_matches=20) == 4.0
 
 
 def test_captain_table_fits_and_logs_and_uses_the_shape(world, monkeypatch, capsys):
@@ -318,5 +352,8 @@ def test_captain_table_fits_and_logs_and_uses_the_shape(world, monkeypatch, caps
     captain_table(proj, season, gw, candidates, squad=state.squad)
 
     expected_shape = fit_goal_corr_shape(season)
+    expected_old_shape = captain_mod.fit_shape_raw_variance(season)
     assert captured["goal_corr_shape"] == expected_shape
-    assert f"GOAL_CORR_SHAPE={expected_shape:.2f}" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert f"GOAL_CORR_SHAPE={expected_shape:.2f}" in err
+    assert f"{expected_old_shape:.2f}" in err
