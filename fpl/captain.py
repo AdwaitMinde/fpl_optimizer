@@ -38,8 +38,13 @@ def _team_draws(team_rows, mult, rng, n):
         a = rng.random(n) < r.p_app
         app[r.player] = a
         full[r.player] = a & (rng.random(n) < min(1.0, r.p60 / r.p_app))
-        goals[r.player] = rng.poisson(max(r.e_goals, 0.0) * mult, n)
-        assists[r.player] = rng.poisson(max(r.e_assists, 0.0) * mult, n)
+        # goals/assists are "given appeared" rates here -- the outer loop in
+        # simulate() multiplies by `a` once, same as the old independent
+        # code did. Drawing from e_goals*mult directly (without dividing by
+        # p_app first) double-counts appearance: the mean would come out at
+        # p_app * e_goals instead of e_goals.
+        goals[r.player] = rng.poisson(max(r.e_goals, 0.0) / r.p_app * mult, n)
+        assists[r.player] = rng.poisson(max(r.e_assists, 0.0) / r.p_app * mult, n)
     return app, full, goals, assists
 
 

@@ -153,3 +153,46 @@ def test_same_team_attackers_have_positive_blank_correlation(world):
     blank_b = sims[b] <= 2
     corr = np.corrcoef(blank_a.astype(float), blank_b.astype(float))[0, 1]
     assert corr > 0.05
+
+
+def _isolate_component(rows, season, key, pos_value, n=200_000):
+    """Mean of just one scoring component for every player in `rows`, via
+    the same with/without-seed-matched differencing trick used above: zero
+    every other scoring weight, run twice with `key` on vs off, and the
+    difference collapses to exactly that component's contribution per draw."""
+    base = {k: ({p: 0 for p in v} if isinstance(v, dict) else 0) for k, v in season.scoring.items()}
+    on = dict(base)
+    on[key] = pos_value if isinstance(pos_value, dict) else pos_value
+    off = dict(base)
+    off[key] = {p: 0 for p in pos_value} if isinstance(pos_value, dict) else 0
+    with_it = simulate(rows, on, n=n)
+    without_it = simulate(rows, off, n=n)
+    return {pid: (with_it[pid] - without_it[pid]).mean() for pid in with_it}
+
+
+def test_sim_mean_goals_and_assists_match_e_goals_e_assists(world):
+    """Regression test for the p_app double-count: _team_draws() divided by
+    p_app once (restoring the "given appeared" rate the outer `* a` already
+    expects), so the simulated mean should land on e_goals/e_assists, not
+    p_app times them."""
+    season, _, proj = world
+    gw = season.next_gw
+    rows = proj.rows[proj.rows["gw"] == gw]
+    mid_app = rows[(rows["p_app"] > 0.4) & (rows["p_app"] < 0.9) & (rows["e_goals"] > 0.05)]
+    assert len(mid_app) >= 2, "need at least one mid-p_app goal threat to test against"
+
+    fixtures = set(mid_app["fixture"])
+    sub = rows[rows["fixture"].isin(fixtures)]
+    pos_goals = {p: 1 for p in sub["pos"].unique()}
+    goal_means = _isolate_component(sub, season, "goals", pos_goals)
+    assist_means = _isolate_component(sub, season, "assist", 1)
+
+    for r in mid_app.itertuples():
+        if r.fixture not in fixtures:
+            continue
+        got_g, want_g = goal_means[r.player], r.e_goals
+        got_a, want_a = assist_means[r.player], r.e_assists
+        if want_g > 0.02:
+            assert abs(got_g - want_g) / want_g < 0.03, (r.player, got_g, want_g)
+        if want_a > 0.02:
+            assert abs(got_a - want_a) / want_a < 0.03, (r.player, got_a, want_a)
