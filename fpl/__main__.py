@@ -122,7 +122,7 @@ def build_context(args):
 
     gw = season.next_gw
     candidates = set(plan.weeks[0].lineup) | set(proj.xp[gw].nlargest(10).index)
-    caps = captain_table(proj, season, gw, candidates, squad=state.squad)
+    caps = captain_table(proj, season, gw, candidates, squad=state.squad, xi=plan.weeks[0].lineup)
 
     return Context(api, season, state, proj, plan, hold, grid, recs, caps, snap, settings, gws, gw, ov)
 

@@ -33,7 +33,7 @@ def ctx(world):
         {"chip": "wildcard", "start": gw, "gw": gw + 1, "window_end": gw + 5, "gain": 8.1, "plan": plan},
     ])
     candidates = set(plan.weeks[0].lineup) | set(proj.xp[gw].nlargest(10).index)
-    caps = captain_table(proj, season, gw, candidates)
+    caps = captain_table(proj, season, gw, candidates, xi=plan.weeks[0].lineup)
 
     class C:
         pass

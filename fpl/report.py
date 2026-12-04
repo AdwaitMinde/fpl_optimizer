@@ -192,9 +192,10 @@ def build(season, state, proj, plan, baseline, chip_recs, chip_grid, captains, t
     L.append(f"## Captaincy (GW{gw})")
     L.append("")
     if len(cap_df):
-        show = cap_df.assign(haul=cap_df["haul"] * 100, blank=cap_df["blank"] * 100)
-        show = show[["name", "team", "xp", "haul", "blank", "p90", "owned"]]
-        show.columns = ["player", "team", "xP", "P(10+) %", "P(<=2) %", "90th pct", "owned %"]
+        show = cap_df.assign(haul=cap_df["haul"] * 100, blank=cap_df["blank"] * 100,
+                             in_xi=["yes" if v else "" for v in cap_df["in_xi"]])
+        show = show[["name", "team", "xp", "haul", "blank", "p90", "owned", "in_xi"]]
+        show.columns = ["player", "team", "xP", "P(10+) %", "P(<=2) %", "90th pct", "owned %", "in XI"]
         L.append(_table(show, ".1f"))
         L.append("")
         L.append(f"- Safe pick (highest xP): **{f.name(safe)}**")

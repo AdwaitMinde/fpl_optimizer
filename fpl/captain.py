@@ -272,8 +272,9 @@ def blank_together(sims, season, captain, squad):
     return out
 
 
-def captain_table(proj, season, gw, candidates, squad=None, top=8):
+def captain_table(proj, season, gw, candidates, squad=None, xi=None, top=8):
     squad = squad or []
+    xi_set = set(xi) if xi else set()
     wanted = set(candidates) | set(squad)
     fixtures = set(proj.rows.loc[(proj.rows["gw"] == gw) & proj.rows["player"].isin(wanted), "fixture"])
     rows = proj.rows[(proj.rows["gw"] == gw) & proj.rows["fixture"].isin(fixtures)]
@@ -298,14 +299,23 @@ def captain_table(proj, season, gw, candidates, squad=None, top=8):
             "blank": (s <= 2).mean(),
             "p90": np.percentile(s, 90),
             "owned": p.at[pid, "selected_by_percent"],
+            "in_xi": pid in xi_set,
         })
     df = pd.DataFrame(data)
     if df.empty:
         return df, None, None, {}
     df = df[df["player"].isin(candidates)].sort_values("xp", ascending=False).head(top).reset_index(drop=True)
-    safe = df.iloc[0]
+
+    # Safe/upside must be players you can actually captain -- restricting
+    # to the planned XI avoids recommending someone from outside your squad
+    # (or benched) who only showed up in the table as a wider comparison
+    # (candidates includes the top-10 xP overall, not just your own XI).
+    # Falls back to the full table if, for some reason, nothing in it is
+    # flagged as being in the XI (e.g. xi=None, same as the old behaviour).
+    eligible = df[df["in_xi"]] if xi_set and df["in_xi"].any() else df
+    safe = eligible.iloc[0]
     # upside pick: within a point of the best xP, highest haul chance
-    close = df[df["xp"] >= safe["xp"] - 1.0]
+    close = eligible[eligible["xp"] >= safe["xp"] - 1.0]
     upside = close.loc[close["haul"].idxmax()]
     pairs = blank_together(sims, season, int(safe["player"]), squad)
     return df, int(safe["player"]), int(upside["player"]), pairs

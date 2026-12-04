@@ -367,3 +367,64 @@ def test_captain_table_fits_and_logs_and_uses_the_shape(world, monkeypatch, caps
     assert f"GOAL_CORR_SHAPE={expected_shape:.2f}" in err
     assert f"{expected_old_shape:.2f}" in err
     assert f"over {expected_n} finished fixtures" in err
+
+
+def test_safe_and_upside_are_restricted_to_the_planned_xi(world):
+    """Safe/upside must be players you can actually captain. `candidates`
+    deliberately includes the top-10 xP overall, not just your own XI, so
+    without this restriction the "safe pick" could be someone benched or
+    not even in your squad."""
+    season, _, proj = world
+    gw = season.next_gw
+    top = proj.xp[gw].nlargest(5).index.tolist()
+    best_overall = top[0]
+    xi = [top[1]]  # pretend only the 2nd-best overall is actually in the XI
+    candidates = set(top)
+
+    cap_df, safe, upside, _ = captain_table(proj, season, gw, candidates, xi=xi)
+    assert safe == top[1]
+    assert safe != best_overall
+
+    # the excluded top-overall player stays in the displayed table, just
+    # correctly flagged as not being in the XI
+    assert best_overall in set(cap_df["player"])
+    assert bool(cap_df.loc[cap_df["player"] == best_overall, "in_xi"].iloc[0]) is False
+    assert bool(cap_df.loc[cap_df["player"] == top[1], "in_xi"].iloc[0]) is True
+
+
+def test_in_xi_column_matches_the_xi_argument(world):
+    season, _, proj = world
+    gw = season.next_gw
+    top = proj.xp[gw].nlargest(6).index.tolist()
+    xi = set(top[:3])
+    candidates = set(top)
+
+    cap_df, _, _, _ = captain_table(proj, season, gw, candidates, xi=xi)
+    for _, row in cap_df.iterrows():
+        assert bool(row["in_xi"]) == (row["player"] in xi)
+
+
+def test_falls_back_to_full_table_when_xi_has_no_overlap(world):
+    """If xi is given but none of it overlaps the displayed candidates (a
+    degenerate case that shouldn't happen in real use, but shouldn't crash
+    or return nothing either), safe/upside fall back to the old
+    highest-xP-of-everything-shown behaviour."""
+    season, _, proj = world
+    gw = season.next_gw
+    top = proj.xp[gw].nlargest(5).index.tolist()
+    candidates = set(top)
+
+    cap_df, safe, upside, _ = captain_table(proj, season, gw, candidates, xi=[999_999_999])
+    assert safe == top[0]
+    assert not cap_df["in_xi"].any()
+
+
+def test_xi_not_given_matches_old_behaviour(world):
+    season, _, proj = world
+    gw = season.next_gw
+    top = proj.xp[gw].nlargest(5).index.tolist()
+    candidates = set(top)
+
+    cap_df, safe, upside, _ = captain_table(proj, season, gw, candidates)
+    assert safe == top[0]
+    assert not cap_df["in_xi"].any()
