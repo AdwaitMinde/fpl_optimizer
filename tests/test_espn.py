@@ -5,7 +5,14 @@ import time
 import pandas as pd
 import pytest
 
-from fpl.espn import EspnFixtures, _season_years, extra_fixtures_frame
+from fpl.espn import COMPETITIONS, EspnFixtures, _season_years, extra_fixtures_frame
+
+
+def test_competitions_include_the_uefa_slugs():
+    slugs = {c["slug"]: c["name"] for c in COMPETITIONS}
+    assert slugs["uefa.champions"] == "Champions League"
+    assert slugs["uefa.europa"] == "Europa League"
+    assert slugs["uefa.europa.conf"] == "Conference League"
 
 
 class _FakeResponse:

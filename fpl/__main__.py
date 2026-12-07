@@ -46,13 +46,34 @@ class Context:
     overrides: object
 
 
+CHAMPIONS_LEAGUE_LABELS = {"CL", "Champions League"}
+
+
+def _dedupe_champions_league(df):
+    """espn.py's "uefa.champions" (always on) and external.py's "CL"
+    (football-data.org, only when a key is set) can both report the same
+    real Champions League fixtures under different competition labels --
+    collapse same-team-same-day duplicates rather than double-counting a
+    team's European fixture for congestion purposes."""
+    if df.empty:
+        return df
+    is_cl = df["competition"].isin(CHAMPIONS_LEAGUE_LABELS)
+    if not is_cl.any():
+        return df
+    cl = df[is_cl].copy()
+    cl["day"] = pd.to_datetime(cl["date"], errors="coerce", utc=True).dt.normalize()
+    cl = cl.drop_duplicates(subset=["team", "day"]).drop(columns="day")
+    return pd.concat([df[~is_cl], cl], ignore_index=True)
+
+
 def _load_congestion(season, args, gws):
     """Fixture-congestion signal, merged from every provider that has
-    something to contribute: ESPN (FA Cup, EFL Cup -- no key needed, always
-    attempted), plus football-data.org and Zafronix if their keys are set
-    (Champions/Europa League, FA Cup on a paid plan; FA Cup/EFL Cup).
-    Missing keys or an unavailable provider just contribute an empty frame
-    to the concat -- never a reason to abort the others."""
+    something to contribute: ESPN (FA Cup, EFL Cup, Champions/Europa/
+    Conference League -- no key needed, always attempted), plus
+    football-data.org and Zafronix if their keys are set (Champions/Europa
+    League, FA Cup on a paid plan; FA Cup/EFL Cup). Missing keys or an
+    unavailable provider just contribute an empty frame to the concat --
+    never a reason to abort the others."""
     frames = [espn.load(season, DATA_DIR / "external", offline=args.offline)]
     fd_key = os.environ.get("FOOTBALL_DATA_API_KEY")
     if fd_key:
@@ -62,6 +83,7 @@ def _load_congestion(season, args, gws):
         frames.append(zafronix.load(season, DATA_DIR / "external", api_key=zf_key, offline=args.offline))
     non_empty = [f for f in frames if len(f)]
     ext_fixtures = pd.concat(non_empty, ignore_index=True) if non_empty else frames[0]
+    ext_fixtures = _dedupe_champions_league(ext_fixtures)
     return congestion.build(season, ext_fixtures, season.next_gw, gws)
 
 

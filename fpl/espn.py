@@ -39,6 +39,19 @@ BASE_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/"
 COMPETITIONS = [
     {"slug": "eng.fa", "name": "FA Cup"},
     {"slug": "eng.league_cup", "name": "EFL Cup"},
+    # Verified live (2026-12-06): all three return 200 with real 2026/27
+    # fixtures and the expected PL clubs on each (uefa.champions: Arsenal,
+    # Liverpool, Man City, Man Utd, Chelsea, Newcastle, Spurs, Villa;
+    # uefa.europa: Villa, Sunderland, Forest, Crystal Palace, Bournemouth
+    # -- some clubs drop from the CL league phase into the EL knockout
+    # playoff under the current UEFA format, so appearing in both is
+    # expected, not a mismatch; uefa.europa.conf: Crystal Palace, Brighton).
+    # "Champions League" here can duplicate external.py's "CL" competition
+    # (football-data.org) when both are in play -- see
+    # __main__._dedupe_champions_league().
+    {"slug": "uefa.champions", "name": "Champions League"},
+    {"slug": "uefa.europa", "name": "Europa League"},
+    {"slug": "uefa.europa.conf", "name": "Conference League"},
 ]
 
 
