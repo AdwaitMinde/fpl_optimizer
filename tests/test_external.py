@@ -1,6 +1,7 @@
 import json
 import os
 import time
+from collections import Counter
 from pathlib import Path
 
 import pandas as pd
@@ -13,6 +14,7 @@ from fpl.external import (
     build_team_map,
     extra_fixtures_frame,
     normalize_team_name,
+    warn_unmatched,
 )
 
 
@@ -191,4 +193,52 @@ def test_extra_fixtures_frame_drops_unmatched_without_raising(capsys):
     assert len(frame) == 1
     assert frame.iloc[0]["team"] == 1
     assert frame.iloc[0]["competition"] == "CL"
-    assert "unmatched" in capsys.readouterr().err
+    # a clearly non-PL opponent (nothing close to "arsenal") is expected and
+    # shouldn't spam the console -- see test_warn_unmatched.py-equivalent
+    # coverage in test_external.py below for the near-miss case that SHOULD
+    # still warn.
+    assert capsys.readouterr().err == ""
+
+
+def test_extra_fixtures_frame_warns_on_a_near_miss_name(capsys):
+    team_map = {"arsenal": 1}
+    raw = {
+        "CL": {
+            "matches": [
+                {
+                    "utcDate": "2026-11-20T20:00:00Z",
+                    "homeTeam": {"name": "Arsenol FC"},  # a near-miss typo, not a real club
+                    "awayTeam": {"name": "Real Madrid CF"},  # a real, clearly non-PL club
+                }
+            ]
+        }
+    }
+    frame = extra_fixtures_frame(raw, team_map)
+    assert frame.empty
+    err = capsys.readouterr().err
+    assert "Arsenol" in err
+    assert "Real Madrid" not in err
+
+
+def test_warn_unmatched_silent_for_clearly_non_pl_names():
+    team_map = {"arsenal": 1, "liverpool": 2}
+    logged = []
+    unmatched = Counter({"Real Madrid CF": 2, "Milton Keynes Dons": 1, "FC Barcelona": 1})
+    warn_unmatched(logged.append, unmatched, team_map)
+    assert logged == []
+
+
+def test_warn_unmatched_logs_only_the_near_miss_subset():
+    team_map = {"arsenal": 1, "liverpool": 2}
+    logged = []
+    unmatched = Counter({"Arsenol": 2, "Real Madrid CF": 1})  # one near-miss, one clearly not
+    warn_unmatched(logged.append, unmatched, team_map)
+    assert len(logged) == 1
+    assert "Arsenol" in logged[0]
+    assert "Real Madrid" not in logged[0]
+
+
+def test_warn_unmatched_noop_on_empty_input():
+    logged = []
+    warn_unmatched(logged.append, Counter(), {"arsenal": 1})
+    assert logged == []

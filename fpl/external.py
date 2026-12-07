@@ -20,6 +20,7 @@ caller's API plan doesn't include degrades to a logged-once warning and an
 empty result rather than raising -- this must never take down a run just
 because one competition 403s.
 """
+import difflib
 import json
 import time
 from collections import Counter
@@ -106,6 +107,39 @@ def build_team_map(season):
             if val:
                 out[normalize_team_name(val)] = tid
     return out
+
+
+# How close (0-1, difflib.SequenceMatcher ratio) a normalized name needs to
+# be to one of the 20 current PL teams' own normalized names before it's
+# worth a console warning. A lower-league cup minnow or foreign European
+# club was never going to match team_map and isn't actionable -- only a
+# near-miss (a spelling/abbreviation TEAM_NAME_OVERRIDES doesn't cover yet)
+# is. Picked by hand-checking it against a real unmatched-name dump: it
+# silences every genuine non-PL name tried while still catching deliberate
+# near-misses ("Nottm. Forest", "West Hamm", "Bornemouth", "Crystal Palce").
+# Tune if a real near-miss starts slipping through, or a real non-PL name
+# starts tripping it.
+NEAR_MISS_CUTOFF = 0.75
+
+
+def warn_unmatched(log_fn, unmatched, team_map, cutoff=NEAR_MISS_CUTOFF):
+    """Logs via `log_fn` only the subset of `unmatched` (a {raw_name: count}
+    Counter/dict) that's a close spelling match to one of `team_map`'s
+    normalized PL names -- i.e. plausibly a missing/wrong
+    TEAM_NAME_OVERRIDES entry, not an expected non-PL opponent. Silently
+    drops the rest; does nothing at all if nothing is close."""
+    if not unmatched:
+        return
+    pl_names = set(team_map.keys())
+    near_miss = {name: n for name, n in unmatched.items()
+                 if difflib.get_close_matches(normalize_team_name(name), pl_names, n=1, cutoff=cutoff)}
+    if not near_miss:
+        return
+    other = sum(unmatched.values()) - sum(near_miss.values())
+    log_fn(f"{sum(near_miss.values())} fixture-sides had unmatched names close to a PL team "
+           f"({near_miss}); add them to TEAM_NAME_OVERRIDES."
+           + (f" ({other} other unmatched name(s) looked like expected non-PL opponents and were left alone.)"
+              if other else ""))
 
 
 class ExternalFixtures:
@@ -240,9 +274,7 @@ def extra_fixtures_frame(raw_by_code, team_map):
                     continue
                 rows.append({"team": tid, "date": date, "competition": code})
 
-    if unmatched:
-        log(f"{sum(unmatched.values())} fixture-sides had unmatched team names "
-            f"({dict(unmatched)}); add them to TEAM_NAME_OVERRIDES if they recur.")
+    warn_unmatched(log, unmatched, team_map)
 
     return pd.DataFrame(rows, columns=["team", "date", "competition"])
 

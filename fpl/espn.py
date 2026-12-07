@@ -32,7 +32,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from .external import CACHE_MAX_AGE_HOURS, build_team_map, normalize_team_name
+from .external import CACHE_MAX_AGE_HOURS, build_team_map, normalize_team_name, warn_unmatched
 
 BASE_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/"
 
@@ -189,9 +189,7 @@ def extra_fixtures_frame(raw_by_competition, team_map):
                     continue
                 rows.append({"team": tid, "date": date, "competition": competition})
 
-    if unmatched:
-        log(f"{sum(unmatched.values())} fixture-sides had unmatched team names "
-            f"({dict(unmatched)}); add them to TEAM_NAME_OVERRIDES if they recur.")
+    warn_unmatched(log, unmatched, team_map)
 
     return pd.DataFrame(rows, columns=["team", "date", "competition"])
 
