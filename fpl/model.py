@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from .config import (
-    PEN_CONVERSION, PEN_HISTORY_DISCOUNT, PENS_PER_MATCH, SUSPENSION_RISK_CUT, YELLOW_BAN_THRESHOLDS,
+    MULT_CLIP, PEN_CONVERSION, PEN_HISTORY_DISCOUNT, PENS_PER_MATCH, SUSPENSION_RISK_CUT, YELLOW_BAN_THRESHOLDS,
 )
 
 PLAYER_HALF_LIFE = 4.0   # gameweeks (tuned on 2026/27 GW6-13)
@@ -278,6 +278,7 @@ class Projection:
     rows: pd.DataFrame        # one row per player-fixture with components
     strength: TeamStrength
     params: pd.DataFrame
+    congestion: dict = None   # raw congestion.build() output, for report.py's rotation-risk section
 
 
 def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrides=None, suspension_risk=False,
@@ -383,22 +384,43 @@ def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrid
     r["att_mult"] = r["gf"] / (strength.mu * r["team"].map(strength.att))
     r["opp_mult"] = r["ga"] / (strength.mu * r["team"].map(strength.dfn))
 
+    # Two independent congestion effects -- "congested" (look-back: a cup/
+    # Europe match shortly BEFORE this PL game) and "resting" (look-ahead:
+    # one shortly AFTER it) -- each fit and applied the same way, then
+    # combined multiplicatively and clipped once. See congestion.py's
+    # module docstring.
     r["congested"] = False
     r["cong_mult"] = 1.0
     r["cong_source"] = "none"
     r["cong_rate_congested"] = np.nan
     r["cong_rate_normal"] = np.nan
+    r["resting"] = False
+    r["rest_mult"] = 1.0
+    r["rest_source"] = "none"
+    r["rest_rate_congested"] = np.nan
+    r["rest_rate_normal"] = np.nan
     if congestion is not None:
         flagged = congestion["flagged"]
         eff = congestion["effects"]
-        is_flagged = pd.Series([(t, g) in flagged for t, g in zip(r["team"], r["gw"])], index=r.index)
-        r["congested"] = is_flagged
-        r.loc[is_flagged, "cong_mult"] = r.loc[is_flagged, "player"].map(eff["mult"]).fillna(1.0)
-        r.loc[is_flagged, "cong_source"] = r.loc[is_flagged, "player"].map(eff["source"]).fillna("none")
-        r["cong_rate_congested"] = r["player"].map(eff["rate_congested"])
-        r["cong_rate_normal"] = r["player"].map(eff["rate_normal"])
+        for direction, mult_col, source_col, rc_col, rn_col in (
+            ("congested", "cong_mult", "cong_source", "cong_rate_congested", "cong_rate_normal"),
+            ("resting", "rest_mult", "rest_source", "rest_rate_congested", "rest_rate_normal"),
+        ):
+            dir_flagged = flagged[direction]
+            dir_eff = eff[direction]
+            is_flagged = pd.Series([(t, g) in dir_flagged for t, g in zip(r["team"], r["gw"])], index=r.index)
+            if direction == "congested":
+                r["congested"] = is_flagged
+            else:
+                r["resting"] = is_flagged
+            r.loc[is_flagged, mult_col] = r.loc[is_flagged, "player"].map(dir_eff["mult"]).fillna(1.0)
+            r.loc[is_flagged, source_col] = r.loc[is_flagged, "player"].map(dir_eff["source"]).fillna("none")
+            r[rc_col] = r["player"].map(dir_eff["rate_congested"])
+            r[rn_col] = r["player"].map(dir_eff["rate_normal"])
 
-    ps = r["p_start"] * r["avail"] * r["cong_mult"]
+    r["cong_combined_mult"] = np.clip(r["cong_mult"] * r["rest_mult"], *MULT_CLIP)
+
+    ps = r["p_start"] * r["avail"] * r["cong_combined_mult"]
     pb = r["p_sub"] * r["avail"]
     r["p_app"] = (ps + pb).clip(upper=1.0)
     r["p60"] = ps * r["p60_start"]
@@ -445,4 +467,4 @@ def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrid
 
     xp = r.pivot_table(index="player", columns="gw", values="xp", aggfunc="sum")
     xp = xp.reindex(index=players.index, columns=gws).fillna(0.0)
-    return Projection(xp=xp, rows=r, strength=strength, params=params)
+    return Projection(xp=xp, rows=r, strength=strength, params=params, congestion=congestion)

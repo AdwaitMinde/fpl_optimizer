@@ -10,17 +10,26 @@ history for a given player it falls back to the team-wide average, and with
 no evidence at all (no external data, or a brand new team-player pairing)
 it's a no-op multiplier of 1.0.
 
+Two independent effects, fit and applied the same way: "congested" is the
+original look-back one (a cup/Europe match shortly BEFORE a PL game -- short
+turnaround, fatigue); "resting" is the look-ahead one (a cup/Europe match
+shortly AFTER a PL game -- a manager easing off ahead of the bigger tie).
+Both can apply to the same PL game at once (congested leaving one cup game,
+resting ahead of the next); they're combined multiplicatively and clipped
+once at the end, in model.py.
+
 This must never move the model's output when there's no external fixture
 data -- see model.project()'s congestion=None default.
 """
 import numpy as np
 import pandas as pd
 
+from .config import MULT_CLIP
 from .model import _drop_absences
 
 CONGESTION_WINDOW_DAYS = 4   # a cup/Europe match this close before a PL game counts as congesting
+LOOKAHEAD_DAYS = 3           # a cup/Europe match this close after a PL game counts as resting-for-it
 MIN_CONGESTED_WEEKS = 2      # player-level sample floor before trusting a player-specific effect
-MULT_CLIP = (0.5, 1.15)      # guards against a thin sample producing a degenerate multiplier
 
 
 def _team_pl_kickoffs(season, gws=None):
@@ -37,28 +46,49 @@ def _team_pl_kickoffs(season, gws=None):
     return sides.rename(columns={"event": "gw"}).dropna(subset=["kickoff_time"])
 
 
-def flag_congested(season, ext_fixtures, gws, window_days=CONGESTION_WINDOW_DAYS):
-    """{(team, gw)} pairs where `team` played an external fixture within
-    `window_days` before its PL kickoff in `gw`. Works the same whether `gws`
+def _flag_fixtures(season, ext_fixtures, gws, window_days, before):
+    """{(team, gw): [(competition, date), ...]} for every external fixture
+    within `window_days` BEFORE (before=True) or AFTER (before=False) that
+    team's PL kickoff in `gw`, closest first. Works the same whether `gws`
     are past rounds (for fitting the effect) or future ones (for applying
-    it) -- the only difference is which gameweeks are passed in."""
+    it) -- the only difference is which gameweeks are passed in. The list
+    of causing fixtures (not just a bare flag) is for report.py's
+    "Rotation risk this GW" section; player_effects() below only needs the
+    dict's keys, which it gets via a plain `in` check -- no shape change
+    needed there."""
     if ext_fixtures.empty:
-        return set()
+        return {}
 
     ext = ext_fixtures.copy()
     ext["date"] = pd.to_datetime(ext["date"], errors="coerce", utc=True)
     sides = _team_pl_kickoffs(season, gws)
 
-    flagged = set()
+    flagged = {}
     for team, grp in sides.groupby("team"):
-        team_ext = ext.loc[ext["team"] == team, "date"]
+        team_ext = ext[ext["team"] == team]
         if team_ext.empty:
             continue
         for row in grp.itertuples():
-            delta_days = (row.kickoff_time - team_ext).dt.total_seconds() / 86400
-            if ((delta_days > 0) & (delta_days <= window_days)).any():
-                flagged.add((team, int(row.gw)))
+            if before:
+                delta_days = (row.kickoff_time - team_ext["date"]).dt.total_seconds() / 86400
+            else:
+                delta_days = (team_ext["date"] - row.kickoff_time).dt.total_seconds() / 86400
+            within = (delta_days > 0) & (delta_days <= window_days)
+            if within.any():
+                hits = team_ext.loc[within].assign(_delta=delta_days[within]).sort_values("_delta")
+                flagged[(team, int(row.gw))] = list(zip(hits["competition"], hits["date"]))
     return flagged
+
+
+def flag_congested(season, ext_fixtures, gws, window_days=CONGESTION_WINDOW_DAYS):
+    """Look-back: a cup/Europe match shortly BEFORE a PL game (fatigue)."""
+    return _flag_fixtures(season, ext_fixtures, gws, window_days, before=True)
+
+
+def flag_resting(season, ext_fixtures, gws, window_days=LOOKAHEAD_DAYS):
+    """Look-ahead: a cup/Europe match shortly AFTER a PL game (resting for
+    it)."""
+    return _flag_fixtures(season, ext_fixtures, gws, window_days, before=False)
 
 
 def _clean_history(season):
@@ -73,7 +103,10 @@ def _clean_history(season):
 def player_effects(season, congested_team_weeks, min_congested_weeks=MIN_CONGESTED_WEEKS,
                     clip=MULT_CLIP):
     """DataFrame indexed by player id: mult (default 1.0), source
-    ('player'/'team'/'none'), rate_congested, rate_normal."""
+    ('player'/'team'/'none'), rate_congested, rate_normal. `congested_team_weeks`
+    is a {(team, gw): ...} dict (or any collection supporting `(team, gw) in
+    ...` -- only membership is used, so flag_congested()'s and
+    flag_resting()'s richer per-fixture detail doesn't need unpacking here)."""
     players = season.players
     out = pd.DataFrame(
         {"mult": 1.0, "source": "none", "rate_congested": np.nan, "rate_normal": np.nan},
@@ -123,12 +156,28 @@ def player_effects(season, congested_team_weeks, min_congested_weeks=MIN_CONGEST
 
 def build(season, ext_fixtures, upto_gw, gws):
     """Top-level entry point. Returns None (pure no-op) if there's no
-    external fixture data at all; otherwise {"effects": DataFrame,
-    "flagged": {(team, gw)}} for the requested projection gameweeks."""
+    external fixture data at all; otherwise:
+
+        {"effects": {"congested": DataFrame, "resting": DataFrame},
+         "flagged": {"congested": {(team, gw): [(comp, date), ...]},
+                     "resting":   {(team, gw): [(comp, date), ...]}}}
+
+    for the requested projection gameweeks. Each direction is fit
+    independently (its own historical flags -> its own player_effects()),
+    the same way the original look-back-only version worked -- model.py is
+    what combines the two into one multiplier."""
     if ext_fixtures is None or ext_fixtures.empty:
         return None
-    historical_gws = range(1, upto_gw)
-    historical_flags = flag_congested(season, ext_fixtures, list(historical_gws))
-    effects = player_effects(season, historical_flags)
-    upcoming_flags = flag_congested(season, ext_fixtures, list(gws))
-    return {"effects": effects, "flagged": upcoming_flags}
+    historical_gws = list(range(1, upto_gw))
+
+    hist_congested = flag_congested(season, ext_fixtures, historical_gws)
+    hist_resting = flag_resting(season, ext_fixtures, historical_gws)
+    effects = {
+        "congested": player_effects(season, hist_congested),
+        "resting": player_effects(season, hist_resting),
+    }
+    flagged = {
+        "congested": flag_congested(season, ext_fixtures, list(gws)),
+        "resting": flag_resting(season, ext_fixtures, list(gws)),
+    }
+    return {"effects": effects, "flagged": flagged}

@@ -36,6 +36,13 @@ MAX_PER_CLUB = 3
 MAX_FT = 5
 HIT_COST = 4
 
+# Guards against a thin sample producing a degenerate congestion/resting
+# multiplier (congestion.py). Lives here rather than in congestion.py
+# itself because model.py also needs it (to clip the combined look-back x
+# look-ahead multiplier) and congestion.py already imports from model.py --
+# importing congestion.py back from model.py would be circular.
+MULT_CLIP = (0.5, 1.15)
+
 # Automatic-ban cut-offs: (gameweek cut-off, cumulative league yellow cards
 # that trigger a ban if reached by then). These shift occasionally -- this
 # season's figures haven't been independently confirmed, so check them
