@@ -70,6 +70,33 @@ def _flags(season, proj, pids):
     return out
 
 
+def _rotation_risk(season, proj, squad, threshold=0.95):
+    """Squad players whose combined congestion/resting multiplier (see
+    congestion.py's module docstring) is below `threshold` this GW, with
+    the specific fixture(s) -- competition and date -- that caused it. A
+    player can be flagged by the look-back effect, the look-ahead one, or
+    both at once; every contributing fixture is listed."""
+    gw = season.next_gw
+    rows = proj.rows[proj.rows["gw"] == gw]
+    flagged = (proj.congestion or {}).get("flagged", {})
+    out = []
+    for pid in squad:
+        row = rows[rows["player"] == pid]
+        if not len(row):
+            continue
+        rr = row.iloc[0]
+        if rr.cong_combined_mult >= threshold:
+            continue
+        team = season.players.at[pid, "team"]
+        causes = []
+        for direction in ("congested", "resting"):
+            for comp, date in flagged.get(direction, {}).get((team, gw), []):
+                causes.append(f"{comp} ({pd.Timestamp(date).date()})")
+        out.append({"player": pid, "multiplier": rr.cong_combined_mult,
+                    "cause": ", ".join(dict.fromkeys(causes)) or "unknown"})
+    return out
+
+
 def build(season, state, proj, plan, baseline, chip_recs, chip_grid, captains, trend, settings, backtest_text=None,
           overrides_applied=None):
     f = Fmt(season)
@@ -128,6 +155,19 @@ def build(season, state, proj, plan, baseline, chip_recs, chip_grid, captains, t
     L.append("## Check before the deadline")
     L.append("")
     L.extend(flags or ["- Nothing flagged. Still check press conferences for late injury news."])
+    L.append("")
+
+    risk = _rotation_risk(season, proj, state.squad)
+    L.append("## Rotation risk this GW")
+    L.append("")
+    if risk:
+        risk_df = pd.DataFrame([{
+            "player": f.name(r["player"]), "team": f.team(r["player"]),
+            "multiplier": r["multiplier"], "cause": r["cause"],
+        } for r in risk]).sort_values("multiplier")
+        L.append(_table(risk_df, ".2f"))
+    else:
+        L.append("- Nothing flagged this GW.")
     L.append("")
 
     # horizon
