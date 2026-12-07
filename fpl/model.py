@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from .config import (
-    MULT_CLIP, PEN_CONVERSION, PEN_HISTORY_DISCOUNT, PENS_PER_MATCH, SUSPENSION_RISK_CUT, YELLOW_BAN_THRESHOLDS,
+    PEN_CONVERSION, PEN_HISTORY_DISCOUNT, PENS_PER_MATCH, SUSPENSION_RISK_CUT, YELLOW_BAN_THRESHOLDS,
 )
 
 PLAYER_HALF_LIFE = 4.0   # gameweeks (tuned on 2026/27 GW6-13)
@@ -384,41 +384,43 @@ def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrid
     r["att_mult"] = r["gf"] / (strength.mu * r["team"].map(strength.att))
     r["opp_mult"] = r["ga"] / (strength.mu * r["team"].map(strength.dfn))
 
-    # Two independent congestion effects -- "congested" (look-back: a cup/
-    # Europe match shortly BEFORE this PL game) and "resting" (look-ahead:
-    # one shortly AFTER it) -- each fit and applied the same way, then
-    # combined multiplicatively and clipped once. See congestion.py's
-    # module docstring.
+    # Fixture congestion/resting: every row's week falls into exactly one
+    # category -- none / congested (look-back: a cup/Europe match shortly
+    # BEFORE this PL game) / resting (look-ahead: one shortly AFTER it) /
+    # both -- fit as ONE multiplier per category (congestion.player_effects())
+    # rather than two independent before/after effects multiplied together,
+    # which double-counts a "both" week. See congestion.py's module
+    # docstring. cong_combined_mult is kept as the applied-multiplier name
+    # report.py already reads; it's just cong_mult now, not a product.
     r["congested"] = False
+    r["resting"] = False
+    r["cong_category"] = "none"
     r["cong_mult"] = 1.0
     r["cong_source"] = "none"
     r["cong_rate_congested"] = np.nan
     r["cong_rate_normal"] = np.nan
-    r["resting"] = False
-    r["rest_mult"] = 1.0
-    r["rest_source"] = "none"
-    r["rest_rate_congested"] = np.nan
-    r["rest_rate_normal"] = np.nan
     if congestion is not None:
         flagged = congestion["flagged"]
         eff = congestion["effects"]
-        for direction, mult_col, source_col, rc_col, rn_col in (
-            ("congested", "cong_mult", "cong_source", "cong_rate_congested", "cong_rate_normal"),
-            ("resting", "rest_mult", "rest_source", "rest_rate_congested", "rest_rate_normal"),
-        ):
-            dir_flagged = flagged[direction]
-            dir_eff = eff[direction]
-            is_flagged = pd.Series([(t, g) in dir_flagged for t, g in zip(r["team"], r["gw"])], index=r.index)
-            if direction == "congested":
-                r["congested"] = is_flagged
-            else:
-                r["resting"] = is_flagged
-            r.loc[is_flagged, mult_col] = r.loc[is_flagged, "player"].map(dir_eff["mult"]).fillna(1.0)
-            r.loc[is_flagged, source_col] = r.loc[is_flagged, "player"].map(dir_eff["source"]).fillna("none")
-            r[rc_col] = r["player"].map(dir_eff["rate_congested"])
-            r[rn_col] = r["player"].map(dir_eff["rate_normal"])
+        is_c = pd.Series([(t, g) in flagged["congested"] for t, g in zip(r["team"], r["gw"])], index=r.index)
+        is_r = pd.Series([(t, g) in flagged["resting"] for t, g in zip(r["team"], r["gw"])], index=r.index)
+        r["congested"] = is_c
+        r["resting"] = is_r
+        category = pd.Series("none", index=r.index)
+        category[is_c & ~is_r] = "congested"
+        category[~is_c & is_r] = "resting"
+        category[is_c & is_r] = "both"
+        r["cong_category"] = category
+        for cat in ("congested", "resting", "both"):
+            mask = category == cat
+            if mask.any():
+                cat_eff = eff[cat]
+                r.loc[mask, "cong_mult"] = r.loc[mask, "player"].map(cat_eff["mult"]).fillna(1.0)
+                r.loc[mask, "cong_source"] = r.loc[mask, "player"].map(cat_eff["source"]).fillna("none")
+                r.loc[mask, "cong_rate_congested"] = r.loc[mask, "player"].map(cat_eff["rate_category"])
+                r.loc[mask, "cong_rate_normal"] = r.loc[mask, "player"].map(cat_eff["rate_none"])
 
-    r["cong_combined_mult"] = np.clip(r["cong_mult"] * r["rest_mult"], *MULT_CLIP)
+    r["cong_combined_mult"] = r["cong_mult"]
 
     ps = r["p_start"] * r["avail"] * r["cong_combined_mult"]
     pb = r["p_sub"] * r["avail"]

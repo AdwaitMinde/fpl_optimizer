@@ -214,9 +214,10 @@ def _answer_explain(raw_name, ctx):
         lines.append(f"  penalty goals {r.e_pen_goals:.2f} (overrides.yaml penalty order)")
     if r.pos == 1:
         lines.append(f"  saves {r.e_saves:.2f}")
-    if r.congested and abs(r.cong_mult - 1.0) > 0.05:
+    if r.cong_category != "none" and abs(r.cong_mult - 1.0) > 0.05:
         team = ctx.season.team_names.get(p.at[pid, "team"], p.at[pid, "team"])
-        lines.append(f"  fixture congestion: {team} plays a cup/Europe match before this GW -- starts "
-                     f"{r.cong_rate_congested:.0%} of congested weeks vs {r.cong_rate_normal:.0%} normally "
+        when = {"congested": "before", "resting": "after", "both": "before and after"}[r.cong_category]
+        lines.append(f"  fixture congestion: {team} plays a cup/Europe match {when} this GW -- starts "
+                     f"{r.cong_rate_congested:.0%} of '{r.cong_category}' weeks vs {r.cong_rate_normal:.0%} normally "
                      f"(x{r.cong_mult:.2f}, {r.cong_source}-level evidence)")
     return "\n".join(lines)

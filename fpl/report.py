@@ -50,11 +50,12 @@ def _reasons_for(season, proj, pid, yellow_risk=None):
     row = proj.rows[(proj.rows["player"] == pid) & (proj.rows["gw"] == gw)]
     if len(row):
         rr = row.iloc[0]
-        if rr.congested and abs(rr.cong_mult - 1.0) > 0.05:
+        if rr.cong_category != "none" and abs(rr.cong_mult - 1.0) > 0.05:
             team = season.team_names.get(r.team, r.team)
+            when = {"congested": "before", "resting": "after", "both": "before and after"}[rr.cong_category]
             reasons.append(
-                f"fixture congestion ({team} has a cup/Europe match before GW{gw}): "
-                f"starts {rr.cong_rate_congested:.0%} of congested weeks vs {rr.cong_rate_normal:.0%} "
+                f"fixture congestion ({team} has a cup/Europe match {when} GW{gw}): "
+                f"starts {rr.cong_rate_congested:.0%} of '{rr.cong_category}' weeks vs {rr.cong_rate_normal:.0%} "
                 f"normally (x{rr.cong_mult:.2f}, {rr.cong_source}-level evidence)"
             )
     return reasons

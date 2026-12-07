@@ -7,9 +7,20 @@ from fpl.model import project
 
 def _no_op_effects(season):
     return pd.DataFrame(
-        {"mult": 1.0, "source": "none", "rate_congested": float("nan"), "rate_normal": float("nan")},
+        {"mult": 1.0, "source": "none", "rate_category": float("nan"), "rate_none": float("nan")},
         index=season.players.index,
     )
+
+
+def _effects_dict(season, **overrides):
+    """{"congested": df, "resting": df, "both": df}, no-op everywhere except
+    whatever rows `overrides` (e.g. both={pid: [mult, source, rate_cat, rate_none]})
+    sets on top."""
+    out = {"congested": _no_op_effects(season), "resting": _no_op_effects(season), "both": _no_op_effects(season)}
+    for cat, rows in overrides.items():
+        for pid, values in rows.items():
+            out[cat].loc[pid] = values
+    return out
 
 
 def test_rotation_risk_flags_a_squad_player_below_threshold_with_cause(world):
@@ -18,10 +29,8 @@ def test_rotation_risk_flags_a_squad_player_below_threshold_with_cause(world):
     pid = state.squad[0]
     team = season.players.at[pid, "team"]
 
-    congested_effects = _no_op_effects(season)
-    congested_effects.loc[pid] = [0.8, "player", 0.3, 0.9]
     congestion = {
-        "effects": {"congested": congested_effects, "resting": _no_op_effects(season)},
+        "effects": _effects_dict(season, congested={pid: [0.8, "player", 0.3, 0.9]}),
         "flagged": {"congested": {(team, gw): [("FA Cup", pd.Timestamp("2026-10-01", tz="UTC"))]},
                     "resting": {}},
     }
@@ -37,17 +46,17 @@ def test_rotation_risk_flags_a_squad_player_below_threshold_with_cause(world):
 
 
 def test_rotation_risk_lists_causes_from_both_directions(world):
+    """A (team, gw) flagged by both look-back and look-ahead resolves to
+    the "both" category (not two separately-applied effects), but
+    _rotation_risk() still cites every contributing fixture from either
+    raw flagged dict."""
     season, state, _ = world
     gw = season.next_gw
     pid = state.squad[0]
     team = season.players.at[pid, "team"]
 
-    congested_effects = _no_op_effects(season)
-    congested_effects.loc[pid] = [0.85, "player", 0.3, 0.9]
-    resting_effects = _no_op_effects(season)
-    resting_effects.loc[pid] = [0.85, "player", 0.3, 0.9]
     congestion = {
-        "effects": {"congested": congested_effects, "resting": resting_effects},
+        "effects": _effects_dict(season, both={pid: [0.85, "player", 0.3, 0.9]}),
         "flagged": {"congested": {(team, gw): [("FA Cup", pd.Timestamp("2026-10-01", tz="UTC"))]},
                     "resting": {(team, gw): [("Europa League", pd.Timestamp("2026-10-05", tz="UTC"))]}},
     }
@@ -72,10 +81,8 @@ def test_rotation_risk_only_considers_squad_players(world):
     non_squad = next(pid for pid in season.players.index if pid not in state.squad)
     team = season.players.at[non_squad, "team"]
 
-    congested_effects = _no_op_effects(season)
-    congested_effects.loc[non_squad] = [0.7, "player", 0.2, 0.9]
     congestion = {
-        "effects": {"congested": congested_effects, "resting": _no_op_effects(season)},
+        "effects": _effects_dict(season, congested={non_squad: [0.7, "player", 0.2, 0.9]}),
         "flagged": {"congested": {(team, gw): [("FA Cup", pd.Timestamp("2026-10-01", tz="UTC"))]},
                     "resting": {}},
     }

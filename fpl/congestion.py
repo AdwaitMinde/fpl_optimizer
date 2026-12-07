@@ -10,13 +10,21 @@ history for a given player it falls back to the team-wide average, and with
 no evidence at all (no external data, or a brand new team-player pairing)
 it's a no-op multiplier of 1.0.
 
-Two independent effects, fit and applied the same way: "congested" is the
-original look-back one (a cup/Europe match shortly BEFORE a PL game -- short
-turnaround, fatigue); "resting" is the look-ahead one (a cup/Europe match
-shortly AFTER a PL game -- a manager easing off ahead of the bigger tie).
-Both can apply to the same PL game at once (congested leaving one cup game,
-resting ahead of the next); they're combined multiplicatively and clipped
-once at the end, in model.py.
+Two directions feed this: "congested" is the look-back one (a cup/Europe
+match shortly BEFORE a PL game -- short turnaround, fatigue); "resting" is
+the look-ahead one (a cup/Europe match shortly AFTER a PL game -- a manager
+easing off ahead of the bigger tie). A week can be flagged by either, both,
+or neither -- every historical week is put into exactly ONE of four
+categories (none/congested/resting/both) and fit as one multiplier per
+category, rather than fitting "congested vs not" and "resting vs not" as two
+separate binary comparisons. Fitting them separately double-counts a week
+flagged both ways: the one true drop in that week's start rate gets measured
+once as "the congested effect" and again, independently, as "the resting
+effect" (same weeks on both sides of the comparison), and then model.py
+would have multiplied both together -- a player whose rate genuinely drops
+20% only in "both" weeks would end up discounted to ~0.8 * ~0.8 = ~0.64, not
+~0.8. Categorising first fixes this: a "both" week's multiplier is fit
+directly against "none" weeks, once.
 
 This must never move the model's output when there's no external fixture
 data -- see model.project()'s congestion=None default.
@@ -30,6 +38,7 @@ from .model import _drop_absences
 CONGESTION_WINDOW_DAYS = 4   # a cup/Europe match this close before a PL game counts as congesting
 LOOKAHEAD_DAYS = 3           # a cup/Europe match this close after a PL game counts as resting-for-it
 MIN_CONGESTED_WEEKS = 2      # player-level sample floor before trusting a player-specific effect
+CATEGORIES = ("congested", "resting", "both")
 
 
 def _team_pl_kickoffs(season, gws=None):
@@ -51,11 +60,7 @@ def _flag_fixtures(season, ext_fixtures, gws, window_days, before):
     within `window_days` BEFORE (before=True) or AFTER (before=False) that
     team's PL kickoff in `gw`, closest first. Works the same whether `gws`
     are past rounds (for fitting the effect) or future ones (for applying
-    it) -- the only difference is which gameweeks are passed in. The list
-    of causing fixtures (not just a bare flag) is for report.py's
-    "Rotation risk this GW" section; player_effects() below only needs the
-    dict's keys, which it gets via a plain `in` check -- no shape change
-    needed there."""
+    it) -- the only difference is which gameweeks are passed in."""
     if ext_fixtures.empty:
         return {}
 
@@ -91,6 +96,20 @@ def flag_resting(season, ext_fixtures, gws, window_days=LOOKAHEAD_DAYS):
     return _flag_fixtures(season, ext_fixtures, gws, window_days, before=False)
 
 
+def categorize(flagged_congested, flagged_resting, team_weeks):
+    """{(team, gw): category} for every (team, gw) in `team_weeks`, where
+    category is "none", "congested", "resting" or "both" depending on which
+    of the two flagged dicts (team, gw) appears in. Shared by the historical
+    fit (team_weeks = every team/round in history) and the live application
+    (team_weeks = the upcoming fixture rows)."""
+    out = {}
+    for tw in team_weeks:
+        c = tw in flagged_congested
+        r = tw in flagged_resting
+        out[tw] = "both" if (c and r) else "congested" if c else "resting" if r else "none"
+    return out
+
+
 def _clean_history(season):
     """Same injury/suspension-filtered history player_params() uses, so a
     player out injured during a cup-heavy patch isn't misread as rotated."""
@@ -100,19 +119,25 @@ def _clean_history(season):
     return _drop_absences(h, season.players["status"].to_dict())
 
 
-def player_effects(season, congested_team_weeks, min_congested_weeks=MIN_CONGESTED_WEEKS,
+def player_effects(season, flagged_congested, flagged_resting, min_congested_weeks=MIN_CONGESTED_WEEKS,
                     clip=MULT_CLIP):
-    """DataFrame indexed by player id: mult (default 1.0), source
-    ('player'/'team'/'none'), rate_congested, rate_normal. `congested_team_weeks`
-    is a {(team, gw): ...} dict (or any collection supporting `(team, gw) in
-    ...` -- only membership is used, so flag_congested()'s and
-    flag_resting()'s richer per-fixture detail doesn't need unpacking here)."""
+    """{"congested"/"resting"/"both": DataFrame indexed by player id with
+    mult (default 1.0), source ('player'/'team'/'none'), rate_category,
+    rate_none}. Every historical (team, round) is put into exactly one of
+    four categories (none/congested/resting/both -- see categorize()) and
+    each non-"none" category's multiplier is fit directly against "none"
+    weeks, once -- not as two separate binary splits that would double-
+    count a "both" week (see this module's docstring)."""
     players = season.players
-    out = pd.DataFrame(
-        {"mult": 1.0, "source": "none", "rate_congested": np.nan, "rate_normal": np.nan},
-        index=players.index,
-    )
-    if not congested_team_weeks:
+
+    def empty():
+        return pd.DataFrame(
+            {"mult": 1.0, "source": "none", "rate_category": np.nan, "rate_none": np.nan},
+            index=players.index,
+        )
+
+    out = {cat: empty() for cat in CATEGORIES}
+    if not flagged_congested and not flagged_resting:
         return out
 
     h = _clean_history(season)
@@ -121,36 +146,36 @@ def player_effects(season, congested_team_weeks, min_congested_weeks=MIN_CONGEST
 
     h = h.copy()
     h["started"] = (h["starts"] > 0).astype(float)
-    h["congested"] = [(t, r) in congested_team_weeks for t, r in zip(h["team"], h["round"])]
+    team_weeks = set(zip(h["team"], h["round"]))
+    cat_by_week = categorize(flagged_congested, flagged_resting, team_weeks)
+    h["category"] = [cat_by_week[(t, r)] for t, r in zip(h["team"], h["round"])]
 
-    player_rates = h.groupby(["element", "congested"])["started"].agg(["mean", "count"])
-    team_rates = h.groupby(["team", "congested"])["started"].agg(["mean", "count"])
+    player_rates = h.groupby(["element", "category"])["started"].agg(["mean", "count"])
+    team_rates = h.groupby(["team", "category"])["started"].agg(["mean", "count"])
 
-    def lookup(table, key):
-        cong = table.loc[(key, True)] if (key, True) in table.index else None
-        norm = table.loc[(key, False)] if (key, False) in table.index else None
-        return cong, norm
+    def lookup(table, key, cat):
+        return table.loc[(key, cat)] if (key, cat) in table.index else None
 
-    rows = {}
-    for pid in players.index:
-        team = players.at[pid, "team"]
-        p_cong, p_norm = lookup(player_rates, pid)
-        if p_cong is not None and p_norm is not None and p_cong["count"] >= min_congested_weeks \
-                and p_norm["mean"] > 0:
-            mult = float(np.clip(p_cong["mean"] / p_norm["mean"], *clip))
-            rows[pid] = (mult, "player", p_cong["mean"], p_norm["mean"])
-            continue
-        t_cong, t_norm = lookup(team_rates, team)
-        if t_cong is not None and t_norm is not None and t_cong["count"] >= min_congested_weeks \
-                and t_norm["mean"] > 0:
-            mult = float(np.clip(t_cong["mean"] / t_norm["mean"], *clip))
-            rows[pid] = (mult, "team", t_cong["mean"], t_norm["mean"])
-        # else: leave the default 1.0 / "none" -- not enough evidence either way
-
-    if rows:
-        upd = pd.DataFrame.from_dict(rows, orient="index",
-                                      columns=["mult", "source", "rate_congested", "rate_normal"])
-        out.update(upd)
+    for cat in CATEGORIES:
+        rows = {}
+        for pid in players.index:
+            team = players.at[pid, "team"]
+            p_cat, p_none = lookup(player_rates, pid, cat), lookup(player_rates, pid, "none")
+            if p_cat is not None and p_none is not None and p_cat["count"] >= min_congested_weeks \
+                    and p_none["mean"] > 0:
+                mult = float(np.clip(p_cat["mean"] / p_none["mean"], *clip))
+                rows[pid] = (mult, "player", p_cat["mean"], p_none["mean"])
+                continue
+            t_cat, t_none = lookup(team_rates, team, cat), lookup(team_rates, team, "none")
+            if t_cat is not None and t_none is not None and t_cat["count"] >= min_congested_weeks \
+                    and t_none["mean"] > 0:
+                mult = float(np.clip(t_cat["mean"] / t_none["mean"], *clip))
+                rows[pid] = (mult, "team", t_cat["mean"], t_none["mean"])
+            # else: leave the default 1.0 / "none" -- not enough evidence either way
+        if rows:
+            upd = pd.DataFrame.from_dict(rows, orient="index",
+                                          columns=["mult", "source", "rate_category", "rate_none"])
+            out[cat].update(upd)
     return out
 
 
@@ -158,24 +183,22 @@ def build(season, ext_fixtures, upto_gw, gws):
     """Top-level entry point. Returns None (pure no-op) if there's no
     external fixture data at all; otherwise:
 
-        {"effects": {"congested": DataFrame, "resting": DataFrame},
+        {"effects": {"congested": DataFrame, "resting": DataFrame, "both": DataFrame},
          "flagged": {"congested": {(team, gw): [(comp, date), ...]},
                      "resting":   {(team, gw): [(comp, date), ...]}}}
 
-    for the requested projection gameweeks. Each direction is fit
-    independently (its own historical flags -> its own player_effects()),
-    the same way the original look-back-only version worked -- model.py is
-    what combines the two into one multiplier."""
+    for the requested projection gameweeks. `effects` is fit once, over
+    week categories (see player_effects()); `flagged` keeps both raw
+    look-back/look-ahead dicts (not pre-categorized) so model.py can both
+    resolve each upcoming row's category AND still cite the specific
+    causing fixture(s) from either direction for the report."""
     if ext_fixtures is None or ext_fixtures.empty:
         return None
     historical_gws = list(range(1, upto_gw))
 
     hist_congested = flag_congested(season, ext_fixtures, historical_gws)
     hist_resting = flag_resting(season, ext_fixtures, historical_gws)
-    effects = {
-        "congested": player_effects(season, hist_congested),
-        "resting": player_effects(season, hist_resting),
-    }
+    effects = player_effects(season, hist_congested, hist_resting)
     flagged = {
         "congested": flag_congested(season, ext_fixtures, list(gws)),
         "resting": flag_resting(season, ext_fixtures, list(gws)),
