@@ -66,14 +66,17 @@ def _dedupe_champions_league(df):
     return pd.concat([df[~is_cl], cl], ignore_index=True)
 
 
-def _load_congestion(season, args, gws):
-    """Fixture-congestion signal, merged from every provider that has
+def _load_ext_fixtures(season, args):
+    """Fixture-congestion raw signal, merged from every provider that has
     something to contribute: ESPN (FA Cup, EFL Cup, Champions/Europa/
     Conference League -- no key needed, always attempted), plus
     football-data.org and Zafronix if their keys are set (Champions/Europa
     League, FA Cup on a paid plan; FA Cup/EFL Cup). Missing keys or an
     unavailable provider just contribute an empty frame to the concat --
-    never a reason to abort the others."""
+    never a reason to abort the others. Just the merged/deduped fixture
+    frame -- congestion.build() still needs an upto_gw/gws pair on top of
+    this, which differs between a single live projection and a backtest's
+    per-GW walk-forward refit."""
     frames = [espn.load(season, DATA_DIR / "external", offline=args.offline)]
     fd_key = os.environ.get("FOOTBALL_DATA_API_KEY")
     if fd_key:
@@ -83,7 +86,13 @@ def _load_congestion(season, args, gws):
         frames.append(zafronix.load(season, DATA_DIR / "external", api_key=zf_key, offline=args.offline))
     non_empty = [f for f in frames if len(f)]
     ext_fixtures = pd.concat(non_empty, ignore_index=True) if non_empty else frames[0]
-    ext_fixtures = _dedupe_champions_league(ext_fixtures)
+    return _dedupe_champions_league(ext_fixtures)
+
+
+def _load_congestion(season, args, gws):
+    """congestion.build() for the live projection: effects fit on all history
+    before season.next_gw, applied to `gws` (the horizon being projected)."""
+    ext_fixtures = _load_ext_fixtures(season, args)
     return congestion.build(season, ext_fixtures, season.next_gw, gws)
 
 
@@ -210,7 +219,8 @@ def cmd_ask(args):
 def cmd_backtest(args):
     api = FPL(RAW_DIR, offline=args.offline)
     season = load_season(api)
-    df = backtest.run(season, args.start, args.end, holdout_from=args.holdout_from)
+    ext_fixtures = None if args.no_congestion else _load_ext_fixtures(season, args)
+    df = backtest.run(season, args.start, args.end, holdout_from=args.holdout_from, ext_fixtures=ext_fixtures)
     pd.set_option("display.width", 160)
     print(df.round(3).to_string(index=False))
     print()
@@ -286,6 +296,8 @@ def main(argv=None):
     b.add_argument("--start", type=int)
     b.add_argument("--end", type=int)
     b.add_argument("--holdout-from", type=int, help="only score GWs from this one on (out-of-sample check)")
+    b.add_argument("--no-congestion", action="store_true",
+                   help="skip fixture-congestion rotation-risk adjustment, to compare against it")
     b.add_argument("--team-id", type=int, help="add a decision log: your actual captain/points vs the model's")
     b.add_argument("--tune-oos", action="store_true",
                    help="also show a genuinely out-of-sample check: tune on GW5-9, score held-out GW10-13")

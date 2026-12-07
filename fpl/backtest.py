@@ -9,12 +9,26 @@ import sys
 
 import pandas as pd
 
+from . import congestion
 from .config import POS_NAME
 from .model import PLAYER_HALF_LIFE, TEAM_FINISHING_WEIGHT, TUNING_WINDOW, project
+
+EUROPEAN_COMPETITIONS = {"Champions League", "Europa League", "Conference League", "CL", "EL"}
 
 
 def log(msg):
     print(msg, file=sys.stderr, flush=True)
+
+
+def _played_in_europe(flagged, team, gw):
+    """True if any fixture flagging (team, gw) -- from either the look-back
+    ("congested") or look-ahead ("resting") direction -- is specifically a
+    European competition, as opposed to a domestic cup (FA Cup/EFL Cup)."""
+    for direction in ("congested", "resting"):
+        for comp, _ in flagged[direction].get((team, gw), []):
+            if comp in EUROPEAN_COMPETITIONS:
+                return True
+    return False
 
 
 def _form(history, gw, window=4):
@@ -31,7 +45,18 @@ def _warn_if_overlaps_tuning(start_gw, end_gw):
 
 
 def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None, half_life=None, finishing_weight=None,
-        warn=True):
+        warn=True, ext_fixtures=None):
+    """ext_fixtures, if given (a non-empty external-fixtures frame, same
+    shape _load_congestion() builds in __main__.py), turns on congestion for
+    every tested GW g: effects are refit each time from congestion.build(),
+    using only history from GWs < g (walk-forward, same rule as the model
+    itself) -- never from the full fixture list's hindsight. The fixture
+    *schedule* passed in can span the whole backtest range up front, since
+    those dates are known in advance; only the *fitted effects* are walk-
+    forward restricted. When a non-None, non-empty ext_fixtures is passed,
+    df.attrs["by_european"] also breaks MAE/top-N down by whether the
+    player's team was flagged (either direction) for a European competition
+    that week, vs. not -- domestic cups don't count for that split."""
     h = season.history
     finished = sorted(season.fixtures.loc[season.fixtures["finished"], "event"].dropna().unique().astype(int))
     if not finished:
@@ -43,19 +68,25 @@ def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None, half_li
     if warn:
         _warn_if_overlaps_tuning(start_gw, end_gw)
 
-    rows, pos_rows = [], []
+    use_congestion = ext_fixtures is not None and len(ext_fixtures)
+    rows, pos_rows, euro_rows = [], [], []
     pos_of = season.players["element_type"]
+    team_of = season.players["team"]
     for gw in range(start_gw, end_gw + 1):
         actual = h[h["round"] == gw].groupby("element")["total_points"].sum()
         if actual.empty:
             continue
-        proj = project(season, [gw], upto_gw=gw, use_status=False,
+        cong = congestion.build(season, ext_fixtures, gw, [gw]) if use_congestion else None
+        proj = project(season, [gw], upto_gw=gw, use_status=False, congestion=cong,
                        half_life=half_life, finishing_weight=finishing_weight).xp[gw]
         form = _form(h, gw).reindex(actual.index).fillna(0)
         model = proj.reindex(actual.index).fillna(0)
 
-        def top_avg(pred):
-            return actual.loc[pred.nlargest(top_n).index].mean()
+        def top_avg(pred, idx=None):
+            universe = actual if idx is None else actual.loc[idx]
+            pool = pred if idx is None else pred.loc[idx]
+            n = min(top_n, len(pool))
+            return universe.loc[pool.nlargest(n).index].mean() if n else float("nan")
 
         rows.append({
             "gw": gw,
@@ -81,8 +112,25 @@ def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None, half_li
                 "rank_corr_model": m.corr(a, method="spearman"), "rank_corr_form": f.corr(a, method="spearman"),
             })
 
+        if cong is not None:
+            flagged = cong["flagged"]
+            in_europe = pd.Series(
+                [_played_in_europe(flagged, team_of.get(pid), gw) for pid in actual.index],
+                index=actual.index,
+            )
+            for grp, idx in (("europe", actual.index[in_europe]), ("other", actual.index[~in_europe])):
+                if len(idx) < 5:
+                    continue
+                a, f_g, m_g = actual.loc[idx], form.reindex(idx).fillna(0), model.reindex(idx).fillna(0)
+                euro_rows.append({
+                    "gw": gw, "group": grp, "n": len(idx),
+                    "mae_model": (m_g - a).abs().mean(), "mae_form": (f_g - a).abs().mean(),
+                    "top_actual_model": top_avg(model, idx), "top_actual_form": top_avg(form, idx),
+                })
+
     df = pd.DataFrame(rows)
     df.attrs["by_position"] = pd.DataFrame(pos_rows)
+    df.attrs["by_european"] = pd.DataFrame(euro_rows)
     return df
 
 
@@ -253,4 +301,31 @@ def summarise(df):
         for pos, row in agg.iterrows():
             lines.append(f"  {pos:<4} MAE model {row['mae_model']:.2f} form {row['mae_form']:.2f}   "
                           f"rank corr model {row['rank_corr_model']:.3f} form {row['rank_corr_form']:.3f}")
+
+    euro = summarise_european(df)
+    if euro:
+        lines.append("")
+        lines.append(euro)
+    return "\n".join(lines)
+
+
+def summarise_european(df):
+    """Breaks the model/form MAE and top-N avg down by whether the player's
+    team was flagged (either direction) for a European competition that
+    week, vs. not -- only meaningful when congestion was actually wired into
+    this run() call (ext_fixtures was passed); returns "" otherwise so
+    summarise() can skip the section cleanly."""
+    by_euro = df.attrs.get("by_european")
+    if by_euro is None or not len(by_euro):
+        return ""
+    agg = by_euro.groupby("group")[["mae_model", "mae_form", "top_actual_model", "top_actual_form"]].mean()
+    n = by_euro.groupby("group")["n"].mean()
+    lines = ["By whether the team played in Europe (Champions/Europa/Conference League) that week:"]
+    for grp, label in (("europe", "Europe"), ("other", "other")):
+        if grp not in agg.index:
+            continue
+        row = agg.loc[grp]
+        lines.append(f"  {label:<6} (~{n[grp]:.0f} players/GW)  MAE model {row['mae_model']:.3f} form "
+                      f"{row['mae_form']:.3f}   top picks avg model {row['top_actual_model']:.2f} form "
+                      f"{row['top_actual_form']:.2f}")
     return "\n".join(lines)
