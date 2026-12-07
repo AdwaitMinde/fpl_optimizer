@@ -1,6 +1,7 @@
 import pandas as pd
 import pytest
 
+from fpl.config import CONGESTION_SHRINK_K
 from fpl.congestion import LOOKAHEAD_DAYS, build, categorize, flag_congested, flag_resting, player_effects
 from fpl.model import project
 
@@ -76,6 +77,44 @@ def test_player_level_effect_with_enough_sample():
     # untouched categories stay no-op
     assert eff["resting"].loc[1, "mult"] == 1.0
     assert eff["both"].loc[1, "mult"] == 1.0
+
+
+def test_shrinkage_pulls_multiplier_toward_one_by_sample_size():
+    """Pre-registered formula (not tuned after seeing results -- see
+    CLAUDE.md for the GW5-13 shrunk-vs-raw comparison this was decided
+    from): mult_shrunk = 1 + (mult - 1) * n / (n + K), K = CONGESTION_SHRINK_K
+    fixed in config.py, n = the category's own sample size (the same count
+    min_congested_weeks is compared against). Reuses the exact fixture from
+    test_player_level_effect_with_enough_sample: player 1 starts every one
+    of 8 "none" weeks (rate 1.0) and neither of 2 "congested" weeks (rate
+    0.0), so the unshrunk multiplier clips to MULT_CLIP's floor (0.5)."""
+    assert CONGESTION_SHRINK_K == 5
+    history = pd.DataFrame([
+        {"element": 1, "team": 10, "round": r, "starts": s, "minutes": 90 if s else 0}
+        for r, s in [(1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1),
+                     (9, 0), (10, 0)]
+    ])
+    players = pd.DataFrame({"team": {1: 10}, "status": {1: "a"}}).rename_axis("id")
+
+    class FakeSeason:
+        pass
+
+    season = FakeSeason()
+    season.history = history
+    season.players = players
+    flagged_congested = {(10, 9): [], (10, 10): []}
+
+    raw = player_effects(season, flagged_congested, {}, shrink_k=None)
+    shrunk = player_effects(season, flagged_congested, {}, shrink_k=CONGESTION_SHRINK_K)
+
+    raw_mult = raw["congested"].loc[1, "mult"]
+    n = 2  # the 2 congested weeks this was fit from
+    expected = 1 + (raw_mult - 1) * n / (n + CONGESTION_SHRINK_K)
+    assert raw_mult == pytest.approx(0.5)  # clipped to MULT_CLIP's floor
+    assert shrunk["congested"].loc[1, "mult"] == pytest.approx(expected)
+    assert shrunk["congested"].loc[1, "mult"] == pytest.approx(1 - 1 / 7)  # 1 + (0.5-1)*2/7
+    # shrunk sits strictly between the raw multiplier and the 1.0 no-op
+    assert raw_mult < shrunk["congested"].loc[1, "mult"] < 1.0
 
 
 def test_falls_back_to_team_level_below_sample_threshold():

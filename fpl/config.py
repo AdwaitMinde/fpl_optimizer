@@ -43,6 +43,12 @@ HIT_COST = 4
 # importing congestion.py back from model.py would be circular.
 MULT_CLIP = (0.5, 1.15)
 
+# Shrinks a congestion/resting multiplier toward 1.0 by how many category
+# weeks it was actually fit from: mult_shrunk = 1 + (mult - 1) * n / (n + K).
+# Pre-registered at K=5 for the one-shot GW5-13 shrunk-vs-raw backtest
+# comparison in congestion.py/CLAUDE.md -- not tuned after seeing results.
+CONGESTION_SHRINK_K = 5
+
 # Automatic-ban cut-offs: (gameweek cut-off, cumulative league yellow cards
 # that trigger a ban if reached by then). These shift occasionally -- this
 # season's figures haven't been independently confirmed, so check them

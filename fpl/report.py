@@ -71,35 +71,45 @@ def _flags(season, proj, pids):
     return out
 
 
-def _rotation_risk(season, proj, squad, threshold=0.95):
+def _rotation_risk(season, proj, squad, cong=None, threshold=0.95):
     """Squad players whose combined congestion/resting multiplier (see
     congestion.py's module docstring) is below `threshold` this GW, with
     the specific fixture(s) -- competition and date -- that caused it. A
     player can be flagged by the look-back effect, the look-ahead one, or
-    both at once; every contributing fixture is listed."""
+    both at once; every contributing fixture is listed.
+
+    `cong` defaults to proj.congestion -- the dict actually applied to the
+    projection. Pass it explicitly to show this as info even when
+    congestion wasn't applied (proj.congestion is None, e.g. --congestion
+    wasn't passed to `run`/`ask`): the multiplier shown is then what WOULD
+    have applied, computed straight from `cong`, not read off proj.rows
+    (which stays the untouched no-op in that case)."""
     gw = season.next_gw
-    rows = proj.rows[proj.rows["gw"] == gw]
-    flagged = (proj.congestion or {}).get("flagged", {})
+    cong = proj.congestion if cong is None else cong
+    flagged = (cong or {}).get("flagged", {})
+    effects = (cong or {}).get("effects", {})
     out = []
     for pid in squad:
-        row = rows[rows["player"] == pid]
-        if not len(row):
-            continue
-        rr = row.iloc[0]
-        if rr.cong_combined_mult >= threshold:
-            continue
         team = season.players.at[pid, "team"]
+        is_c = (team, gw) in flagged.get("congested", {})
+        is_r = (team, gw) in flagged.get("resting", {})
+        if not is_c and not is_r:
+            continue
+        category = "both" if (is_c and is_r) else "congested" if is_c else "resting"
+        cat_eff = effects.get(category)
+        mult = float(cat_eff.at[pid, "mult"]) if cat_eff is not None and pid in cat_eff.index else 1.0
+        if mult >= threshold:
+            continue
         causes = []
         for direction in ("congested", "resting"):
             for comp, date in flagged.get(direction, {}).get((team, gw), []):
                 causes.append(f"{comp} ({pd.Timestamp(date).date()})")
-        out.append({"player": pid, "multiplier": rr.cong_combined_mult,
-                    "cause": ", ".join(dict.fromkeys(causes)) or "unknown"})
+        out.append({"player": pid, "multiplier": mult, "cause": ", ".join(dict.fromkeys(causes)) or "unknown"})
     return out
 
 
 def build(season, state, proj, plan, baseline, chip_recs, chip_grid, captains, trend, settings, backtest_text=None,
-          overrides_applied=None):
+          overrides_applied=None, congestion=None, congestion_applied=False):
     f = Fmt(season)
     gw = season.next_gw
     gws = list(proj.xp.columns)
@@ -158,9 +168,13 @@ def build(season, state, proj, plan, baseline, chip_recs, chip_grid, captains, t
     L.extend(flags or ["- Nothing flagged. Still check press conferences for late injury news."])
     L.append("")
 
-    risk = _rotation_risk(season, proj, state.squad)
+    risk = _rotation_risk(season, proj, state.squad, cong=congestion)
     L.append("## Rotation risk this GW")
     L.append("")
+    if not congestion_applied:
+        L.append("_Info only -- not applied to the projections above (pass `--congestion` to enable; "
+                 "see CLAUDE.md for why it's off by default)._")
+        L.append("")
     if risk:
         risk_df = pd.DataFrame([{
             "player": f.name(r["player"]), "team": f.team(r["player"]),

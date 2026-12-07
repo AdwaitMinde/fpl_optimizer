@@ -24,7 +24,9 @@ python -m pytest tests -q                    # full suite
 python -m pytest tests/test_core.py::test_sell_price -q   # single test
 ```
 
-Useful `run`/`ask` flags: `--ft`/`--bank` (override computed values), `--lock`/`--ban` (player names or ids), `--horizon` (default 6), `--max-hits` (default 2), `--no-chips`, `--backtest` (adds accuracy section to the report), `--within-hours` (skip planning unless the deadline is this close — used by the scheduled job), `--no-overrides` (ignore `overrides.yaml`), `--suspension-risk` (off by default — see "Suspension risk" below).
+Useful `run`/`ask` flags: `--ft`/`--bank` (override computed values), `--lock`/`--ban` (player names or ids), `--horizon` (default 6), `--max-hits` (default 2), `--no-chips`, `--backtest` (adds accuracy section to the report), `--within-hours` (skip planning unless the deadline is this close — used by the scheduled job), `--no-overrides` (ignore `overrides.yaml`), `--suspension-risk` (off by default — see "Suspension risk" below), `--congestion` (off by default — see "Fixture congestion / rotation risk" below; it currently backtests worse, not better).
+
+`python -m fpl backtest --no-congestion` turns off the congestion default *there* specifically (the backtest command defaults to it ON, the opposite of `run`/`ask`, since it's the tool used to evaluate it — see "Fixture congestion" below).
 
 First run fetches ~800 endpoints (one per player) and takes a few minutes; the solve takes about a minute after that.
 
@@ -68,6 +70,26 @@ One MILP (PuLP, HiGHS if installed else CBC) over every GW in the horizon at onc
 
 All three fetch non-PL fixtures (FA Cup/EFL Cup/European competitions) purely to feed `congestion.py`'s rotation-risk signal — none of them touch injury data. They share one contract (documented in each file's docstring, originated in `external.py`): cache to disk, replay in `--offline` mode, a durable 403/404 is cached as a `_unavailable` sentinel so it doesn't retry every run, a transient failure falls back to a stale cache, and a missing/unavailable provider degrades to an empty DataFrame — **never** raises and never aborts the other providers. `espn.py` needs no key and is always attempted; `external.py` (football-data.org) and `zafronix.py` need an API key via env var and are skipped entirely without one.
 
+### Fixture congestion / rotation risk (`congestion.py`) — opt-in, off by default
+
+Fits a per-player (falling back to per-team) start-rate multiplier for weeks flagged by a nearby cup/European fixture — see `model.py`'s doc above for the four-category design (none/congested/resting/both) that avoids double-counting a week flagged both ways. **Off by default in `run`/`ask`**: pass `--congestion` to actually apply it to projections. Backtested on GW5-13 of the real cached data and found to make things *worse*, not better:
+
+| | MAE, all players | MAE, European-flagged players | MAE, non-Europe |
+|---|---|---|---|
+| no congestion | 1.1721 | 1.1942 | 1.1672 |
+| raw (unshrunk) congestion | 1.1746 (+0.0025) | 1.2049 (+0.0107) | 1.1678 (+0.0006) |
+
+It's not just a wash — it's specifically worse for the European-club players it's meant to help, more than for everyone else. Of the 1307 player-GWs where it actually changed a projection, it improved accuracy more often by count (737 vs 570) but the misses were larger, so the net MAE moved the wrong way. Tried shrinking each category's multiplier toward 1.0 by its own sample size — `mult_shrunk = 1 + (mult - 1) * n / (n + CONGESTION_SHRINK_K)`, `CONGESTION_SHRINK_K = 5` in `config.py`, pre-registered and not tuned after seeing results (`player_effects(..., shrink_k=...)`, `congestion.build(..., shrink_k=...)`) — which narrowed the gap a lot but didn't close it:
+
+| | MAE, all players | MAE, European-flagged players |
+|---|---|---|
+| no congestion | 1.1721 | 1.1942 |
+| shrunk (K=5) congestion | 1.1731 (+0.0009) | 1.1970 (+0.0028) |
+
+Still worse than no congestion on both, so shrinkage wasn't adopted either — `--congestion` still applies the unshrunk fit (`player_effects()`'s own `shrink_k` default stays `None`). **TODO: re-test (plain and shrunk) once there's roughly double the per-team/per-player sample this was fit on — after GW25 or so** — the effect may simply be too thin on early-season data to fit reliably in either form.
+
+Even with `--congestion` off, the report's "Rotation risk this GW" section still lists any squad player whose team has a flagged cup/Europe fixture close to this GW, labelled "info only" — `report._rotation_risk(season, proj, squad, cong=...)` takes the fetched (but not necessarily applied) congestion dict separately from `proj.congestion`, so the listing doesn't depend on whether the multiplier actually touched the projection. `build_context()` always fetches it (cheap; the report needs it either way) and only gates the `project(..., congestion=...)` call itself on `args.congestion`.
+
 ### Injury/news handling — already deliberate, don't rebuild
 
 The model's only *automatic* injury signal is FPL's own `status`/`news`/`chance_of_playing_next_round` fields (`data.py`, used in `model.availability()` and `report._reasons_for()`, surfaced as "Check before the deadline"). The sanctioned way to feed in what you've learned from press conferences — beyond what FPL's own fields capture — is `overrides.yaml` (below), not automated news fetching. General web/news search is unreliable for this (old articles get re-indexed with current-looking dates — e.g. a season-old "ruled out for the year" story resurfacing as if it were this week's news) and needs human judgment to cross-check dates against actual recent lineups, so a manual, typed-in override stays the mechanism — don't add a scraper or search call into the pipeline. The report's closing section still also suggests pasting it into Claude for a one-off press-conference check; that's a separate, complementary habit, not a substitute for writing a correction into the file when you know it'll matter for more than one run.
@@ -100,6 +122,8 @@ Counts cumulative league yellow cards from `season.history` and compares against
 ### Backtest (`backtest.py`)
 
 Walk-forward: for each finished GW, the model only sees data from before it. `model.TUNING_WINDOW` (GW6-13, where `PLAYER_HALF_LIFE` was tuned) is checked against whatever range gets scored — `backtest.run()` warns on stderr if they overlap, since that's partly an in-sample result. `--holdout-from GW` clamps the test range to start there for a genuinely out-of-sample score; the real cached data doesn't have finished GWs past the tuning window yet this season, so that flag currently only has something to bite on against the test fixture, not real data. `summarise()` also breaks MAE/rank-corr down by position (`by_position`, stashed on the returned DataFrame's `.attrs` rather than changing its columns) — useful because the headline numbers can hide a lot: on the real cached data the form baseline currently beats the model on GK rank correlation despite the model winning narrowly overall.
+
+`python -m fpl backtest` fetches external fixtures and refits congestion per tested GW from only that GW's prior history (`congestion.build(season, ext_fixtures, g, [g])` inside the walk-forward loop — same rule the model itself follows), applying it by default; `--no-congestion` turns that off for comparison. This is deliberately the opposite default from `run`/`ask`'s `--congestion` (off by default there) — the backtest command is the tool used *to decide* whether congestion should be on, so it needs to default to showing its effect. `summarise()` adds a "by whether the team played in Europe" breakdown (`by_european` on `.attrs`, Champions/Europa/Conference League specifically — a flagged domestic cup alone doesn't count) when congestion was active for that run. See the congestion section above for the actual numbers this produced.
 
 `backtest.decision_log()` (wired to `python -m fpl backtest --team-id <id>`) compares your actual captain pick and GW points (from the FPL API's own picks/entry-history) against the captain the model would have projected as best from your *actual* lineup that week, GW by GW. Scoped to captaincy only — comparing what the optimizer would have bought/sold needs your bank/FT/squad reconstructed as of every past deadline plus a full MILP re-solve per GW, a materially bigger job that wasn't attempted. A GW with no cached picks history is skipped, not an error (most historical GWs won't have been fetched unless `run`/`ask` happened to run that week).
 

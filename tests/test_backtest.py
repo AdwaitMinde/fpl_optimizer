@@ -56,7 +56,7 @@ def test_run_fits_congestion_walk_forward_once_per_tested_gw(world, monkeypatch)
     season, _, _ = world
     calls = []
 
-    def fake_build(season_, ext, upto_gw, gws):
+    def fake_build(season_, ext, upto_gw, gws, shrink_k=None):
         calls.append((upto_gw, tuple(gws)))
         return None
 
@@ -76,7 +76,7 @@ def test_european_breakdown_excludes_domestic_cups(world, monkeypatch):
     all_teams = set(int(t) for t in season.players["team"])
 
     def make_fake_build(competition):
-        def fake_build(season_, ext, upto_gw, gws):
+        def fake_build(season_, ext, upto_gw, gws, shrink_k=None):
             g = gws[0]
             flagged = {(t, g): [(competition, pd.Timestamp("2026-01-01", tz="UTC"))] for t in all_teams}
             return {

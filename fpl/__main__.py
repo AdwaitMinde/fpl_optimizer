@@ -44,6 +44,8 @@ class Context:
     gws: list
     gw: int
     overrides: object
+    congestion: object
+    congestion_applied: bool
 
 
 CHAMPIONS_LEAGUE_LABELS = {"CL", "Champions League"}
@@ -125,8 +127,14 @@ def build_context(args):
 
     gws = list(range(season.next_gw, min(38, season.next_gw + args.horizon - 1) + 1))
     log(f"Projecting GW{gws[0]}-{gws[-1]}...")
+    # Always fetched -- the "Rotation risk this GW" report section lists
+    # flagged fixtures for the squad either way (info-only when --congestion
+    # isn't passed). Only *applying* it to the projection is opt-in: the
+    # GW5-13 backtest found it makes MAE slightly worse overall and for
+    # European-club players specifically -- see CLAUDE.md.
     cong = _load_congestion(season, args, gws)
-    proj = project(season, gws, congestion=cong, overrides=ov, suspension_risk=args.suspension_risk)
+    proj = project(season, gws, congestion=(cong if args.congestion else None), overrides=ov,
+                   suspension_risk=args.suspension_risk)
 
     locked = tuple(dict.fromkeys(resolve_players(season, args.lock) + ov.lock))
     banned = tuple(dict.fromkeys(resolve_players(season, args.ban) + ov.ban))
@@ -155,7 +163,8 @@ def build_context(args):
     candidates = set(plan.weeks[0].lineup) | set(proj.xp[gw].nlargest(10).index)
     caps = captain_table(proj, season, gw, candidates, squad=state.squad, xi=plan.weeks[0].lineup)
 
-    return Context(api, season, state, proj, plan, hold, grid, recs, caps, snap, settings, gws, gw, ov)
+    return Context(api, season, state, proj, plan, hold, grid, recs, caps, snap, settings, gws, gw, ov,
+                   cong, args.congestion)
 
 
 def cmd_run(args):
@@ -172,7 +181,8 @@ def cmd_run(args):
         bt_text = backtest.summarise(backtest.run(ctx.season, start_gw=max(5, ctx.season.current_gw - 5)))
 
     md = report.build(ctx.season, ctx.state, ctx.proj, ctx.plan, ctx.hold, ctx.recs, ctx.grid, ctx.caps,
-                       trend_info, ctx.settings, bt_text, ctx.overrides.applied)
+                       trend_info, ctx.settings, bt_text, ctx.overrides.applied,
+                       congestion=ctx.congestion, congestion_applied=ctx.congestion_applied)
     REPORT_DIR.mkdir(exist_ok=True)
     (REPORT_DIR / f"gw{ctx.gw}.md").write_text(md, encoding="utf-8")
     (REPORT_DIR / "latest.md").write_text(md, encoding="utf-8")
@@ -269,6 +279,11 @@ def _add_plan_args(p):
     p.add_argument("--no-overrides", action="store_true", help="ignore overrides.yaml")
     p.add_argument("--suspension-risk", action="store_true",
                    help="cut availability a little the GW after a likely booking (off by default)")
+    p.add_argument("--congestion", action="store_true",
+                   help="apply fixture-congestion rotation-risk to projections (off by default -- the "
+                        "GW5-13 backtest found it makes MAE slightly worse overall and for European-club "
+                        "players specifically; see CLAUDE.md. The 'Rotation risk this GW' report section "
+                        "still lists flagged fixtures either way, labelled info-only when this is off)")
 
 
 def main(argv=None):

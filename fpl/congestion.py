@@ -120,14 +120,30 @@ def _clean_history(season):
 
 
 def player_effects(season, flagged_congested, flagged_resting, min_congested_weeks=MIN_CONGESTED_WEEKS,
-                    clip=MULT_CLIP):
+                    clip=MULT_CLIP, shrink_k=None):
     """{"congested"/"resting"/"both": DataFrame indexed by player id with
     mult (default 1.0), source ('player'/'team'/'none'), rate_category,
     rate_none}. Every historical (team, round) is put into exactly one of
     four categories (none/congested/resting/both -- see categorize()) and
     each non-"none" category's multiplier is fit directly against "none"
     weeks, once -- not as two separate binary splits that would double-
-    count a "both" week (see this module's docstring)."""
+    count a "both" week (see this module's docstring).
+
+    shrink_k, if given, pulls the clipped multiplier toward 1.0 by how many
+    category weeks it was actually fit from: mult_shrunk = 1 + (mult - 1) *
+    n / (n + shrink_k) -- a sample as thin as the min_congested_weeks floor
+    still gets a fairly timid multiplier instead of the full ratio. None
+    (default) applies no shrinkage, the original behaviour.
+
+    TODO: shrink_k=CONGESTION_SHRINK_K (5) was pre-registered and backtested
+    on GW5-13 against both the unshrunk fit and no congestion at all.
+    Shrinking narrowed the damage a lot (overall MAE delta vs no-congestion
+    shrank from +0.0025 to +0.0009; the European-flagged subset's from
+    +0.0107 to +0.0028) but didn't close it -- shrunk still scored worse
+    than no-congestion on both. Not wired into `--congestion`'s default as a
+    result (still the unshrunk fit, per player_effects()'s own shrink_k=None
+    default). Re-run this comparison after GW25, once there's roughly twice
+    the per-team/per-player sample this was fit on -- see CLAUDE.md."""
     players = season.players
 
     def empty():
@@ -156,6 +172,11 @@ def player_effects(season, flagged_congested, flagged_resting, min_congested_wee
     def lookup(table, key, cat):
         return table.loc[(key, cat)] if (key, cat) in table.index else None
 
+    def shrink(mult, n):
+        if shrink_k is None:
+            return mult
+        return 1 + (mult - 1) * n / (n + shrink_k)
+
     for cat in CATEGORIES:
         rows = {}
         for pid in players.index:
@@ -164,12 +185,14 @@ def player_effects(season, flagged_congested, flagged_resting, min_congested_wee
             if p_cat is not None and p_none is not None and p_cat["count"] >= min_congested_weeks \
                     and p_none["mean"] > 0:
                 mult = float(np.clip(p_cat["mean"] / p_none["mean"], *clip))
+                mult = shrink(mult, p_cat["count"])
                 rows[pid] = (mult, "player", p_cat["mean"], p_none["mean"])
                 continue
             t_cat, t_none = lookup(team_rates, team, cat), lookup(team_rates, team, "none")
             if t_cat is not None and t_none is not None and t_cat["count"] >= min_congested_weeks \
                     and t_none["mean"] > 0:
                 mult = float(np.clip(t_cat["mean"] / t_none["mean"], *clip))
+                mult = shrink(mult, t_cat["count"])
                 rows[pid] = (mult, "team", t_cat["mean"], t_none["mean"])
             # else: leave the default 1.0 / "none" -- not enough evidence either way
         if rows:
@@ -179,7 +202,7 @@ def player_effects(season, flagged_congested, flagged_resting, min_congested_wee
     return out
 
 
-def build(season, ext_fixtures, upto_gw, gws):
+def build(season, ext_fixtures, upto_gw, gws, shrink_k=None):
     """Top-level entry point. Returns None (pure no-op) if there's no
     external fixture data at all; otherwise:
 
@@ -191,14 +214,16 @@ def build(season, ext_fixtures, upto_gw, gws):
     week categories (see player_effects()); `flagged` keeps both raw
     look-back/look-ahead dicts (not pre-categorized) so model.py can both
     resolve each upcoming row's category AND still cite the specific
-    causing fixture(s) from either direction for the report."""
+    causing fixture(s) from either direction for the report. shrink_k is
+    passed straight through to player_effects() -- see CONGESTION_SHRINK_K
+    in config.py."""
     if ext_fixtures is None or ext_fixtures.empty:
         return None
     historical_gws = list(range(1, upto_gw))
 
     hist_congested = flag_congested(season, ext_fixtures, historical_gws)
     hist_resting = flag_resting(season, ext_fixtures, historical_gws)
-    effects = player_effects(season, hist_congested, hist_resting)
+    effects = player_effects(season, hist_congested, hist_resting, shrink_k=shrink_k)
     flagged = {
         "congested": flag_congested(season, ext_fixtures, list(gws)),
         "resting": flag_resting(season, ext_fixtures, list(gws)),

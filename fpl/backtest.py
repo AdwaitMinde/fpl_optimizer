@@ -45,7 +45,7 @@ def _warn_if_overlaps_tuning(start_gw, end_gw):
 
 
 def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None, half_life=None, finishing_weight=None,
-        warn=True, ext_fixtures=None):
+        warn=True, ext_fixtures=None, shrink_k=None):
     """ext_fixtures, if given (a non-empty external-fixtures frame, same
     shape _load_congestion() builds in __main__.py), turns on congestion for
     every tested GW g: effects are refit each time from congestion.build(),
@@ -56,7 +56,8 @@ def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None, half_li
     forward restricted. When a non-None, non-empty ext_fixtures is passed,
     df.attrs["by_european"] also breaks MAE/top-N down by whether the
     player's team was flagged (either direction) for a European competition
-    that week, vs. not -- domestic cups don't count for that split."""
+    that week, vs. not -- domestic cups don't count for that split.
+    shrink_k is passed straight through to congestion.build()."""
     h = season.history
     finished = sorted(season.fixtures.loc[season.fixtures["finished"], "event"].dropna().unique().astype(int))
     if not finished:
@@ -76,7 +77,7 @@ def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None, half_li
         actual = h[h["round"] == gw].groupby("element")["total_points"].sum()
         if actual.empty:
             continue
-        cong = congestion.build(season, ext_fixtures, gw, [gw]) if use_congestion else None
+        cong = congestion.build(season, ext_fixtures, gw, [gw], shrink_k=shrink_k) if use_congestion else None
         proj = project(season, [gw], upto_gw=gw, use_status=False, congestion=cong,
                        half_life=half_life, finishing_weight=finishing_weight).xp[gw]
         form = _form(h, gw).reindex(actual.index).fillna(0)
