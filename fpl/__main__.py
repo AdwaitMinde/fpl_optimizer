@@ -227,9 +227,12 @@ def cmd_ask(args):
 
 
 def cmd_backtest(args):
+    if args.no_congestion:
+        log("--no-congestion is deprecated and now a no-op: congestion is off by default, pass --congestion "
+            "to enable it.")
     api = FPL(RAW_DIR, offline=args.offline)
     season = load_season(api)
-    ext_fixtures = None if args.no_congestion else _load_ext_fixtures(season, args)
+    ext_fixtures = _load_ext_fixtures(season, args) if args.congestion else None
     df = backtest.run(season, args.start, args.end, holdout_from=args.holdout_from, ext_fixtures=ext_fixtures)
     pd.set_option("display.width", 160)
     print(df.round(3).to_string(index=False))
@@ -311,8 +314,11 @@ def main(argv=None):
     b.add_argument("--start", type=int)
     b.add_argument("--end", type=int)
     b.add_argument("--holdout-from", type=int, help="only score GWs from this one on (out-of-sample check)")
+    b.add_argument("--congestion", action="store_true",
+                   help="apply fixture-congestion rotation-risk adjustment (off by default, matching "
+                        "run/ask -- see CLAUDE.md for why)")
     b.add_argument("--no-congestion", action="store_true",
-                   help="skip fixture-congestion rotation-risk adjustment, to compare against it")
+                   help="deprecated, no-op: congestion is off by default now, pass --congestion to enable it")
     b.add_argument("--team-id", type=int, help="add a decision log: your actual captain/points vs the model's")
     b.add_argument("--tune-oos", action="store_true",
                    help="also show a genuinely out-of-sample check: tune on GW5-9, score held-out GW10-13")
