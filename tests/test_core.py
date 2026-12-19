@@ -4,7 +4,7 @@ import pytest  # noqa: F401
 
 from fpl import model
 from fpl.config import MAX_PER_CLUB, SQUAD_COUNT
-from fpl.model import player_params, team_strength
+from fpl.model import RATE_PRIOR, _trust, player_params, team_strength
 from fpl.optimizer import Settings, optimize
 from fpl.squad import _sell_price, free_transfers
 
@@ -50,6 +50,49 @@ def test_p_start_not_capped_for_ever_present_player(world):
     one_of_two = thin[(thin["p_start"] > 0.3) & (thin["p_start"] < 0.7)]
     assert len(one_of_two), "expected a thin-evidence player with a mixed start record"
     assert one_of_two["p_start"].max() < 0.97
+
+
+def test_trust_minutes_sized_prior_vanishes_for_high_evidence():
+    """Pre-registered formula: with minutes_sized_prior, the prior weight
+    itself shrinks as evidence accumulates (prior_weight / (1 + evidence /
+    prior_weight)) instead of staying a flat pseudo-count, so a
+    well-evidenced player (here, a full ever-present PL season's worth of
+    m90) is left barely shrunk at all, vs. the default flat-prior scheme
+    which still leaves a real pull toward the prior even then."""
+    evidence = 38.0  # m90 units for an ever-present full season
+    flat = _trust(evidence, RATE_PRIOR)
+    sized = _trust(evidence, RATE_PRIOR, size_prior_by_evidence=True)
+    assert flat == pytest.approx(evidence / (evidence + RATE_PRIOR))
+    assert sized > flat
+    assert sized > 0.95   # "barely shrunk"
+    assert flat < 0.9     # the default's persistent pull this test exists to fix
+
+    # thin evidence: both schemes should agree almost exactly (the prior
+    # weight has barely had a chance to shrink yet)
+    assert _trust(0.5, RATE_PRIOR, size_prior_by_evidence=True) == pytest.approx(_trust(0.5, RATE_PRIOR), abs=0.02)
+    # zero evidence: both reduce to fully-prior regardless of the flag
+    assert _trust(0.0, RATE_PRIOR) == 0.0
+    assert _trust(0.0, RATE_PRIOR, size_prior_by_evidence=True) == 0.0
+
+
+def test_minutes_sized_prior_changes_only_well_evidenced_players(world):
+    season, _, _ = world
+    gw = season.next_gw
+    default = player_params(season, upto_gw=gw)
+    sized = player_params(season, upto_gw=gw, minutes_sized_prior=True)
+
+    no_evidence = default.index[default["games"] == 0]
+    if len(no_evidence):
+        assert (default.loc[no_evidence, "xg90"] == sized.loc[no_evidence, "xg90"]).all()
+
+    # at least one well-evidenced player's rate should move -- not
+    # necessarily the single most-evidenced one, who might be a goalkeeper
+    # with a zero rate matching a zero positional prior either way
+    rate_cols = ["xg90", "xa90", "bonus90", "saves90", "yc90", "rc90"]
+    well_evidenced = default.index[default["games"] >= 5]
+    assert len(well_evidenced)
+    moved = (default.loc[well_evidenced, rate_cols] - sized.loc[well_evidenced, rate_cols]).abs().max(axis=1)
+    assert moved.max() > 1e-6, "expected minutes_sized_prior to move at least one well-evidenced player's rate"
 
 
 def test_team_finishing_weight_is_wired_in(world, monkeypatch):

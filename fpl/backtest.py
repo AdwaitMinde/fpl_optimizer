@@ -7,6 +7,7 @@ roughly what most managers go on.
 """
 import sys
 
+import numpy as np
 import pandas as pd
 
 from . import congestion
@@ -14,6 +15,7 @@ from .config import POS_NAME
 from .model import PLAYER_HALF_LIFE, TEAM_FINISHING_WEIGHT, TUNING_WINDOW, project
 
 EUROPEAN_COMPETITIONS = {"Champions League", "Europa League", "Conference League", "CL", "EL"}
+PRICE_BAND_LABELS = ["< £7m", "£7-10m", ">= £10m"]
 
 
 def log(msg):
@@ -36,6 +38,28 @@ def _form(history, gw, window=4):
     return h.groupby("element")["total_points"].sum() / window
 
 
+def _calibration(calib, by):
+    """Sum of projected vs actual points per group of `by` (a Series aligned
+    with calib's index -- a decile number or a price-band label), pooled
+    across every player-GW row in the backtest range (not averaged per-GW):
+    a systematic bias in one group would otherwise wash out against the
+    others every week rather than accumulate into something visible."""
+    agg = calib.groupby(by, observed=True).agg(n=("model", "size"), projected=("model", "sum"),
+                                                actual=("actual", "sum"))
+    agg["ratio"] = agg["actual"] / agg["projected"].replace(0, np.nan)
+    return agg.reset_index()
+
+
+def _decile_calibration(calib, n_deciles=10):
+    decile = pd.qcut(calib["model"], n_deciles, labels=False, duplicates="drop")
+    return _calibration(calib, decile.rename("decile"))
+
+
+def _price_band_calibration(calib):
+    band = pd.cut(calib["price"], bins=[-np.inf, 7, 10, np.inf], labels=PRICE_BAND_LABELS, right=False)
+    return _calibration(calib, band.rename("price_band"))
+
+
 def _warn_if_overlaps_tuning(start_gw, end_gw):
     t0, t1 = TUNING_WINDOW
     if start_gw <= t1 and end_gw >= t0:
@@ -45,7 +69,7 @@ def _warn_if_overlaps_tuning(start_gw, end_gw):
 
 
 def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None, half_life=None, finishing_weight=None,
-        warn=True, ext_fixtures=None, shrink_k=None):
+        warn=True, ext_fixtures=None, shrink_k=None, minutes_sized_prior=False):
     """ext_fixtures, if given (a non-empty external-fixtures frame, same
     shape _load_congestion() builds in __main__.py), turns on congestion for
     every tested GW g: effects are refit each time from congestion.build(),
@@ -57,7 +81,9 @@ def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None, half_li
     df.attrs["by_european"] also breaks MAE/top-N down by whether the
     player's team was flagged (either direction) for a European competition
     that week, vs. not -- domestic cups don't count for that split.
-    shrink_k is passed straight through to congestion.build()."""
+    shrink_k is passed straight through to congestion.build().
+    minutes_sized_prior is passed straight through to project()/
+    player_params() -- see model._trust()."""
     h = season.history
     finished = sorted(season.fixtures.loc[season.fixtures["finished"], "event"].dropna().unique().astype(int))
     if not finished:
@@ -70,7 +96,7 @@ def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None, half_li
         _warn_if_overlaps_tuning(start_gw, end_gw)
 
     use_congestion = ext_fixtures is not None and len(ext_fixtures)
-    rows, pos_rows, euro_rows = [], [], []
+    rows, pos_rows, euro_rows, calib_rows = [], [], [], []
     pos_of = season.players["element_type"]
     team_of = season.players["team"]
     for gw in range(start_gw, end_gw + 1):
@@ -79,7 +105,8 @@ def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None, half_li
             continue
         cong = congestion.build(season, ext_fixtures, gw, [gw], shrink_k=shrink_k) if use_congestion else None
         proj = project(season, [gw], upto_gw=gw, use_status=False, congestion=cong,
-                       half_life=half_life, finishing_weight=finishing_weight).xp[gw]
+                       half_life=half_life, finishing_weight=finishing_weight,
+                       minutes_sized_prior=minutes_sized_prior).xp[gw]
         form = _form(h, gw).reindex(actual.index).fillna(0)
         model = proj.reindex(actual.index).fillna(0)
 
@@ -129,9 +156,20 @@ def run(season, start_gw=None, end_gw=None, top_n=30, holdout_from=None, half_li
                     "top_actual_model": top_avg(model, idx), "top_actual_form": top_avg(form, idx),
                 })
 
+        calib_rows.append(pd.DataFrame({"player": actual.index, "actual": actual.values, "model": model.values}))
+
     df = pd.DataFrame(rows)
     df.attrs["by_position"] = pd.DataFrame(pos_rows)
     df.attrs["by_european"] = pd.DataFrame(euro_rows)
+
+    calib = pd.concat(calib_rows, ignore_index=True) if calib_rows else pd.DataFrame(columns=["player", "actual", "model"])
+    if len(calib):
+        calib["price"] = calib["player"].map(season.players["now_cost"])
+        df.attrs["calibration_decile"] = _decile_calibration(calib)
+        df.attrs["calibration_price"] = _price_band_calibration(calib)
+    else:
+        df.attrs["calibration_decile"] = pd.DataFrame()
+        df.attrs["calibration_price"] = pd.DataFrame()
     return df
 
 
@@ -307,6 +345,33 @@ def summarise(df):
     if euro:
         lines.append("")
         lines.append(euro)
+
+    calib = summarise_calibration(df)
+    if calib:
+        lines.append("")
+        lines.append(calib)
+    return "\n".join(lines)
+
+
+def summarise_calibration(df):
+    """Sum of projected vs actual points, pooled across the whole backtest
+    range, by projected-xP decile and by price band -- a systematic bias
+    hiding in one slice (e.g. the model under-projecting the priciest
+    attackers even while looking fine on average) wouldn't show up in the
+    headline MAE/calibration numbers above, which average over everyone."""
+    dec = df.attrs.get("calibration_decile")
+    band = df.attrs.get("calibration_price")
+    if dec is None or not len(dec):
+        return ""
+    lines = ["Calibration by projected-xP decile (0 = lowest-projected):"]
+    for _, row in dec.iterrows():
+        lines.append(f"  decile {int(row['decile']):>2}  n={int(row['n']):6d}  projected {row['projected']:9.1f}  "
+                      f"actual {row['actual']:9.1f}  actual/projected {row['ratio']:.3f}")
+    lines.append("")
+    lines.append("Calibration by price band:")
+    for _, row in band.iterrows():
+        lines.append(f"  {str(row['price_band']):<9} n={int(row['n']):6d}  projected {row['projected']:9.1f}  "
+                      f"actual {row['actual']:9.1f}  actual/projected {row['ratio']:.3f}")
     return "\n".join(lines)
 
 

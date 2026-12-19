@@ -116,7 +116,25 @@ def _drop_absences(h, status):
     return h[~absent]
 
 
-def player_params(season, upto_gw, half_life=None):
+def _trust(evidence, prior_weight, size_prior_by_evidence=False):
+    """Evidence-sized shrinkage trust: evidence / (evidence + prior_weight).
+    With size_prior_by_evidence, the prior weight itself shrinks as evidence
+    accumulates (prior_weight / (1 + evidence / prior_weight), vanishing
+    toward 0 as evidence grows) instead of staying a flat pseudo-count --
+    a flat prior_weight never actually vanishes: trust still leaves a
+    persistent prior_weight / (evidence + prior_weight) pull toward the
+    prior even for a full-season sample (e.g. RATE_PRIOR=8 against a
+    38-game season still leaves ~17% pulling a nailed player toward the
+    positional average forever), which drags a genuine statistical outlier
+    (a Haaland, not an average forward) toward the mean no matter how much
+    evidence piles up. Off by default -- see backtest notes in CLAUDE.md
+    for whether this was adopted."""
+    if size_prior_by_evidence:
+        prior_weight = prior_weight / (1 + evidence / prior_weight)
+    return evidence / (evidence + prior_weight)
+
+
+def player_params(season, upto_gw, half_life=None, minutes_sized_prior=False):
     half_life = half_life or PLAYER_HALF_LIFE
     players = season.players
     h = season.history
@@ -189,7 +207,7 @@ def player_params(season, upto_gw, half_life=None):
         prior = out["pos"].map(pos_rate).fillna(0)
         recent = (wsum(col) / wm90.replace(0, np.nan)).fillna(prior)
         n = BONUS_PRIOR if col == "bonus" else RATE_PRIOR
-        trust = m90 / (m90 + n)
+        trust = _trust(m90, n, minutes_sized_prior)
         out[name] = trust * recent + (1 - trust) * prior
 
     # Personal defensive factor: nudges the clean-sheet/conceded-goals math
@@ -206,7 +224,7 @@ def player_params(season, upto_gw, half_life=None):
                   / wm90_h.groupby(h["team"]).sum().replace(0, np.nan))
     prior_rate = players["team"].map(team_xgc90)
     player_xgc90 = wsum("expected_goals_conceded") / wm90.replace(0, np.nan)
-    trust = m90 / (m90 + RATE_PRIOR)
+    trust = _trust(m90, RATE_PRIOR, minutes_sized_prior)
     blended_rate = trust * player_xgc90.fillna(prior_rate) + (1 - trust) * prior_rate
     out["def_factor"] = (blended_rate / prior_rate.replace(0, np.nan)).fillna(1.0).clip(*DEF_FACTOR_CLIP)
 
@@ -282,11 +300,11 @@ class Projection:
 
 
 def project(season, gws, upto_gw=None, use_status=True, congestion=None, overrides=None, suspension_risk=False,
-            half_life=None, finishing_weight=None):
+            half_life=None, finishing_weight=None, minutes_sized_prior=False):
     gws = list(gws)
     upto_gw = upto_gw or gws[0]
     strength = team_strength(season, upto_gw, finishing_weight=finishing_weight)
-    params = player_params(season, upto_gw, half_life=half_life)
+    params = player_params(season, upto_gw, half_life=half_life, minutes_sized_prior=minutes_sized_prior)
     sc = season.scoring
     players = season.players
 

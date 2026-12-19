@@ -37,6 +37,43 @@ def test_per_position_breakdown(world):
         assert pos in text
 
 
+def test_calibration_tables_by_decile_and_price_band(world):
+    season, _, _ = world
+    df = backtest.run(season, start_gw=10, end_gw=12)
+
+    dec = df.attrs.get("calibration_decile")
+    band = df.attrs.get("calibration_price")
+    assert dec is not None and len(dec)
+    assert band is not None and len(band)
+    for t in (dec, band):
+        assert {"n", "projected", "actual", "ratio"} <= set(t.columns)
+
+    # every player-GW row lands in exactly one decile and exactly one price
+    # band, so both groupings must total the same row count
+    assert dec["n"].sum() == band["n"].sum()
+    assert set(band["price_band"]) <= {"< £7m", "£7-10m", ">= £10m"}
+
+    text = backtest.summarise(df)
+    assert "Calibration by projected-xP decile" in text
+    assert "Calibration by price band" in text
+    assert ">= £10m" in text
+
+
+def test_price_band_boundaries(world):
+    season, _, _ = world
+    calib = pd.DataFrame({
+        "player": [1, 2, 3, 4],
+        "model": [1.0, 2.0, 3.0, 4.0],
+        "actual": [1.0, 2.0, 3.0, 4.0],
+        "price": [6.9, 7.0, 9.9, 10.0],   # < 7 / exactly 7 / < 10 / exactly 10
+    })
+    band = backtest._price_band_calibration(calib)
+    by_band = band.set_index("price_band")["n"]
+    assert by_band.get("< £7m", 0) == 1       # 6.9 only
+    assert by_band.get("£7-10m", 0) == 2      # 7.0 and 9.9
+    assert by_band.get(">= £10m", 0) == 1     # 10.0 only
+
+
 def test_no_ext_fixtures_means_no_congestion_and_no_european_breakdown(world):
     """Default behaviour (ext_fixtures=None) must stay an exact no-op --
     same contract as congestion=None in model.project()."""
